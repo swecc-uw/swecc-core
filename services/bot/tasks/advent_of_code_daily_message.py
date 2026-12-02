@@ -66,9 +66,8 @@ async def send_daily_aoc_message(client):
 
 
 def start_scheduled_task(client):
-    est = timezone("US/Eastern")
-
-    @tasks.loop(time=datetime.time(hour=0, minute=0, tzinfo=est))
+    # Post at midnight Pacific in December, when Pacific time is UTC-8.
+    @tasks.loop(time=datetime.time(hour=8, tzinfo=datetime.timezone.utc))
     async def scheduled_daily_message():
         await send_daily_aoc_message(client)
 
