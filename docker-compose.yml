@@ -143,6 +143,26 @@ services:
       - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
     command: uvicorn app.main:app --host 0.0.0.0 --port 8008 --reload
 
+  knowledge:
+    build: ./services/knowledge
+    container_name: swecc-knowledge
+    profiles:
+      - knowledge
+    networks:
+      - swecc-network
+    ports:
+      - "8012:8012"
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - DB_HOST=swecc-db-instance
+      - RABBIT_HOST=swecc-rabbitmq-instance
+
   bot:
     build: ./services/bot
     container_name: swecc-bot

@@ -9,6 +9,7 @@ Monorepo for SWECC's backend services.
 | server | 8000 | Django API - handles auth, interviews, mentorship |
 | sockets | 8004 | WebSocket server for real-time features |
 | bot | - | Discord bot |
+| knowledge | 8012 | Stores recruiting conversations from Discord for the bot |
 | ai | 8008 | AI/ML service (resume review, etc.) |
 | chronos | 8002 | Metrics collection |
 | scheduler | - | Cron job runner |

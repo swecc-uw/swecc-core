@@ -6,6 +6,8 @@ from mq.events import (
     AttendanceEvent,
     ChannelSnapshot,
     CohortStatsUpdate,
+    MessageDeleteEvent,
+    MessageEditEvent,
     MessageEvent,
     ReactionEvent,
 )
@@ -18,6 +20,20 @@ async def publish_message_event(event: MessageEvent):
     logging.info(
         f"publishing message event for {event.discord_id} in channel {event.channel_id} with content {event.content}"
     )
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.message.edit")
+async def publish_message_edit_event(event: MessageEditEvent):
+    logging.info(f"publishing edit event for message {event.message_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.message.delete")
+async def publish_message_delete_event(event: MessageDeleteEvent):
+    logging.info(f"publishing delete event for message {event.message_id}")
 
     return json.dumps(event.__dict__)
 

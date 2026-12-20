@@ -14,7 +14,8 @@ from APIs.GeminiAPI import GeminiAPI
 from APIs.SweccAPI import SweccAPI
 from discord.ext import commands
 from dotenv import load_dotenv
-from mq.events import DiscordEventType, MessageEvent, ReactionEvent
+from mq.capture import build_delete_events, build_edit_event, build_message_event
+from mq.events import DiscordEventType, ReactionEvent
 from settings.context import BotContext
 from tasks.index import start_daily_tasks
 
@@ -68,11 +69,30 @@ async def on_message(message):
         return
 
     await mq.producers.publish_message_event(
-        MessageEvent(discord_id=member.id, channel_id=message.channel.id, content=message.content)
+        build_message_event(message, bot_context.verified_role_id)
     )
     await filter.filter_message(message, bot_context)
     await swecc.process_message_event(message)
     await gemini.process_message_event(message)
+
+
+@client.event
+async def on_raw_message_edit(payload: discord.RawMessageUpdateEvent):
+    event = build_edit_event(payload)
+    if event is not None:
+        await mq.producers.publish_message_edit_event(event)
+
+
+@client.event
+async def on_raw_message_delete(payload: discord.RawMessageDeleteEvent):
+    for event in build_delete_events([payload.message_id], payload.channel_id):
+        await mq.producers.publish_message_delete_event(event)
+
+
+@client.event
+async def on_raw_bulk_message_delete(payload: discord.RawBulkMessageDeleteEvent):
+    for event in build_delete_events(sorted(payload.message_ids), payload.channel_id):
+        await mq.producers.publish_message_delete_event(event)
 
 
 @client.event

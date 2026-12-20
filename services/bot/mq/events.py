@@ -10,6 +10,8 @@ class DiscordEventType(str, Enum):
     COHORT_STATS_UPDATE = "cohort_stats_update"
     REACTION_ADD = "reaction_add"
     REACTION_REMOVE = "reaction_remove"
+    MESSAGE_EDIT = "message_edit"
+    MESSAGE_DELETE = "message_delete"
 
 
 @dataclass
@@ -18,6 +20,29 @@ class MessageEvent:
     channel_id: int
     content: str
     event_type: DiscordEventType = DiscordEventType.MESSAGE
+    message_id: Optional[int] = None
+    created_at: Optional[str] = None
+    parent_channel_id: Optional[int] = None
+    reply_to_id: Optional[int] = None
+    author_is_bot: bool = False
+    author_verified: bool = False
+    author_joined_at: Optional[str] = None
+
+
+@dataclass
+class MessageEditEvent:
+    message_id: int
+    channel_id: int
+    content: str
+    edited_at: str
+    event_type: DiscordEventType = DiscordEventType.MESSAGE_EDIT
+
+
+@dataclass
+class MessageDeleteEvent:
+    message_id: int
+    channel_id: int
+    event_type: DiscordEventType = DiscordEventType.MESSAGE_DELETE
 
 
 @dataclass
