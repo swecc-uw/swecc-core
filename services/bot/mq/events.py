@@ -12,6 +12,9 @@ class DiscordEventType(str, Enum):
     REACTION_REMOVE = "reaction_remove"
     MESSAGE_EDIT = "message_edit"
     MESSAGE_DELETE = "message_delete"
+    KNOWLEDGE_OPT_OUT = "knowledge_opt_out"
+    KNOWLEDGE_OPT_IN = "knowledge_opt_in"
+    MEMBER_LEAVE = "member_leave"
 
 
 @dataclass
@@ -43,6 +46,19 @@ class MessageDeleteEvent:
     message_id: int
     channel_id: int
     event_type: DiscordEventType = DiscordEventType.MESSAGE_DELETE
+
+
+@dataclass
+class KnowledgePreferenceEvent:
+    discord_id: int
+    requested_at: str
+    event_type: DiscordEventType
+
+
+@dataclass
+class MemberLeaveEvent:
+    discord_id: int
+    event_type: DiscordEventType = DiscordEventType.MEMBER_LEAVE
 
 
 @dataclass

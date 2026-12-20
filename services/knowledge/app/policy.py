@@ -13,12 +13,14 @@ class Verdict(StrEnum):
     AUTHOR_NOT_VERIFIED = "author_not_verified"
     AUTHOR_TOO_NEW = "author_too_new"
     EMPTY_CONTENT = "empty_content"
+    AUTHOR_OPTED_OUT = "author_opted_out"
 
 
 @dataclass(frozen=True)
 class CapturePolicy:
     watched_channels: frozenset[ChannelId]
     minimum_membership: timedelta
+    opt_in_wait: timedelta
 
     def judge(self, event: MessageCreated) -> Verdict:
         if not self._watches(event):

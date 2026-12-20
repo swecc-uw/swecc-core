@@ -1,14 +1,30 @@
 # swecc-knowledge
 
-Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit and delete events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
+Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit, delete, opt-out and leave events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
 
 A message is stored when all of these hold:
 
 - its channel, or the parent channel of its thread, is listed in `KNOWLEDGE_CHANNEL_IDS`
 - its author is not a bot, holds the verified role, and joined at least `KNOWLEDGE_MINIMUM_MEMBERSHIP_DAYS` days before posting
+- its author has not opted out
 - it has text
 
 `KNOWLEDGE_CHANNEL_IDS` is empty by default, so nothing is stored until channels are configured.
+
+## Opt-out
+
+Members control their own messages with two bot commands. Both take no arguments and act on the caller only.
+
+| Command | What the service does |
+|---|---|
+| `/knowledge opt-out` | Records the member in `knowledge.opt_out` and removes every stored message of theirs, in one transaction. Always honoured; repeating it changes nothing. |
+| `/knowledge opt-in` | Removes the record, so later messages are stored again. Honoured only when the opt-out is at least `KNOWLEDGE_OPT_IN_WAIT_HOURS` (default 24) old. Removed messages are not restored. |
+
+When a member leaves the server, or is kicked or banned, their stored messages are removed. No opt-out is recorded, so a member who rejoins is captured again once they meet the rules above.
+
+The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOLDOWN_SECONDS` (default 600), and only for verified members in the server. That cooldown is held in the bot's memory and resets when the bot restarts; the opt-in wait is enforced here from the stored opt-out time.
+
+The requests travel through the same queue as messages and are applied in order, so a message sent before an opt-out cannot be stored after it. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
 
 ## Commands
 
@@ -53,5 +69,6 @@ There is no admin page for these tables, so the service ships a command line for
 | `make admin a='show MESSAGE_ID'` | One message in full |
 | `make admin a='delete MESSAGE_ID'` | Remove one message |
 | `make admin a='purge-author AUTHOR_ID --yes'` | Remove every message by one author |
+| `make admin a='opt-outs'` | Members who opted out and when, most recent first |
 
 In production, run it inside the container: `docker exec <container> python -m app.admin stats`.

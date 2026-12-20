@@ -18,6 +18,11 @@ class BotContext:
         self.officer_role_id = int(os.getenv("OFFICER_ROLE_ID", "0"))
         self.verified_email_role_id = int(os.getenv("VERIFIED_EMAIL_ROLE_ID", "0"))
 
+        self.knowledge_command_cooldown_seconds = int(
+            os.getenv("KNOWLEDGE_COMMAND_COOLDOWN_SECONDS", "600")
+        )
+        self.knowledge_opt_in_wait_hours = int(os.getenv("KNOWLEDGE_OPT_IN_WAIT_HOURS", "24"))
+
         self.prefix = os.getenv("PREFIX_COMMAND")
         self.badwords = [
             "ticket",

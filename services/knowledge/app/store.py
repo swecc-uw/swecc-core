@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from enum import StrEnum
 
 from app.events import MessageCreated, MessageEdited
 from app.ids import AuthorId, ChannelId, MessageId
-from app.models import Message
+from app.models import Message, OptOut
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -20,6 +21,12 @@ class ChannelStats:
     messages: int
     authors: int
     newest: datetime
+
+
+class OptInResult(StrEnum):
+    OPTED_IN = "opted_in"
+    NOT_OPTED_OUT = "not_opted_out"
+    TOO_SOON = "too_soon"
 
 
 class MessageStore:
@@ -71,6 +78,36 @@ class MessageStore:
         )
         async with self._sessions.begin() as session:
             return len((await session.execute(statement)).all())
+
+    async def opt_out(self, author_id: AuthorId, at: datetime) -> int:
+        record = (
+            insert(OptOut)
+            .values(author_id=author_id, opted_out_at=at)
+            .on_conflict_do_nothing(index_elements=[OptOut.author_id])
+        )
+        purge = delete(Message).where(Message.author_id == author_id).returning(Message.message_id)
+        async with self._sessions.begin() as session:
+            await session.execute(record)
+            return len((await session.execute(purge)).all())
+
+    async def opt_in(self, author_id: AuthorId, at: datetime, wait: timedelta) -> OptInResult:
+        async with self._sessions.begin() as session:
+            opt_out = await session.get(OptOut, author_id, with_for_update=True)
+            if opt_out is None:
+                return OptInResult.NOT_OPTED_OUT
+            if at - opt_out.opted_out_at < wait:
+                return OptInResult.TOO_SOON
+            await session.delete(opt_out)
+            return OptInResult.OPTED_IN
+
+    async def is_opted_out(self, author_id: AuthorId) -> bool:
+        async with self._sessions() as session:
+            return await session.get(OptOut, author_id) is not None
+
+    async def opt_outs(self) -> tuple[OptOut, ...]:
+        statement = select(OptOut).order_by(OptOut.opted_out_at.desc())
+        async with self._sessions() as session:
+            return tuple((await session.execute(statement)).scalars())
 
     async def stats(self) -> tuple[ChannelStats, ...]:
         watched = func.coalesce(Message.parent_channel_id, Message.channel_id)
