@@ -6,7 +6,7 @@ set -euo pipefail
 REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 export REPO_ROOT
 
-SERVICES=(server bot ai chronos sockets scheduler bench-api bench-sandbox bench-worker)
+SERVICES=(server bot ai chronos sockets scheduler knowledge bench-api bench-sandbox bench-worker)
 export SERVICES
 
 DOCKERHUB_ORG="${DOCKERHUB_USERNAME:-swecc}"

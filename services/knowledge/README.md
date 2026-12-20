@@ -12,16 +12,46 @@ A message is stored when all of these hold:
 
 ## Commands
 
-```bash
-uv sync
-uv run alembic upgrade head
-uv run uvicorn app.main:build --factory --port 8012
-uv run pytest
-uv run ruff check . && uv run ruff format --check . && uv run ty check
-```
+Run `make help` in this directory for the full list.
 
-From the repo root, `docker compose --profile knowledge up knowledge` runs it in Docker; a bare `docker compose up` leaves it out.
+| Command | What it does |
+|---|---|
+| `make sync` | Install dependencies with uv |
+| `make infra` | Start Postgres and RabbitMQ from the root compose file |
+| `make check` | Lint, type check, migration check and tests |
+| `make format` | Apply ruff fixes and formatting |
+| `make run` | Apply migrations, then serve on port 8012 |
+| `docker compose --profile knowledge up knowledge` | Run it in Docker from the repo root; a bare `docker compose up` leaves it out |
+| `make admin a='stats'` | Inspect or remove stored messages |
 
-Tests need Postgres and RabbitMQ on localhost, with a `swecc_test` database owned by the `DB_USER` account. `KNOWLEDGE_TEST_DB_HOST`, `KNOWLEDGE_TEST_DB_NAME` and `KNOWLEDGE_TEST_RABBIT_HOST` override the defaults.
+From the repo root, `./s/ci/lint.sh knowledge`, `./s/ci/test.sh knowledge`, `./run_tests.sh knowledge` and `make test-knowledge` all work. Pre-commit runs ruff on this directory in place of black, isort and flake8.
+
+Tests need Postgres and RabbitMQ on localhost and create the `swecc_test` database if it is missing. `KNOWLEDGE_TEST_DB_HOST`, `KNOWLEDGE_TEST_DB_NAME` and `KNOWLEDGE_TEST_RABBIT_HOST` override the defaults. Because of that dependency, `./run_tests.sh` with no arguments does not include this service.
+
+## Migrations
 
 Unlike the other services, this one owns its tables: they live in the `knowledge` schema and are migrated by Alembic here, not by the Django server.
+
+| Step | Command |
+|---|---|
+| Change a model in `app/models.py` | |
+| Generate the migration | `make migration m='what changed'` |
+| Review the new file in `migrations/versions/` | |
+| Apply it | `make migrate` |
+| Confirm models and migrations agree | `make check-migrations` |
+
+Generated migrations are numbered in order and formatted by ruff. CI fails if a model changes without a migration. Migrations take a Postgres advisory lock, so two containers starting together cannot run them at the same time.
+
+## Admin commands
+
+There is no admin page for these tables, so the service ships a command line for whoever operates it. It uses the same database settings as the service.
+
+| Command | What it does |
+|---|---|
+| `make admin a='stats'` | Messages and distinct authors per watched channel |
+| `make admin a='list --channel ID --author ID --limit N'` | Most recent stored messages, one line each |
+| `make admin a='show MESSAGE_ID'` | One message in full |
+| `make admin a='delete MESSAGE_ID'` | Remove one message |
+| `make admin a='purge-author AUTHOR_ID --yes'` | Remove every message by one author |
+
+In production, run it inside the container: `docker exec <container> python -m app.admin stats`.

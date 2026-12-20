@@ -16,12 +16,14 @@ repos:
     hooks:
       - id: black
         args: [--line-length=100]
+        exclude: ^services/knowledge/
 
   - repo: https://github.com/pycqa/isort
     rev: 5.13.2
     hooks:
       - id: isort
         args: [--profile=black, --line-length=100]
+        exclude: ^services/knowledge/
 
   - repo: https://github.com/pycqa/flake8
     rev: 7.0.0
@@ -32,3 +34,14 @@ repos:
           - "--extend-ignore=E501,E713,E722,F401,F403,F541,F821,F824,F841,E402,W605,B001,B008,B023,B030,B034"
         additional_dependencies:
           - flake8-bugbear
+        exclude: ^services/knowledge/
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--config=services/knowledge/pyproject.toml]
+        files: ^services/knowledge/
+      - id: ruff-format
+        args: [--config=services/knowledge/pyproject.toml]
+        files: ^services/knowledge/

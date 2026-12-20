@@ -92,7 +92,7 @@ jobs:
           fi
 
           CHANGED_SERVICES="[]"
-          for svc in server bot ai sockets scheduler; do
+          for svc in server bot ai sockets scheduler knowledge; do
             if git diff --name-only "$BASE" "$HEAD" 2>/dev/null | grep -q "^services/$svc/"; then
               CHANGED_SERVICES=$(echo "$CHANGED_SERVICES" | jq -c ". + [\"$svc\"]")
             fi
@@ -298,7 +298,7 @@ jobs:
         run: pytest tests/ -v
 
   test-knowledge:
-    name: Test Knowledge Service
+    name: Check Knowledge Service
     runs-on: ubuntu-latest
     services:
       postgres:

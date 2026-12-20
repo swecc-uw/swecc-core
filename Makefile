@@ -1,4 +1,4 @@
-.PHONY: help test test-all test-ai test-bot test-sockets test-server test-bench test-bench-api test-bench-sandbox test-bench-worker test-coverage install-test-deps clean-test
+.PHONY: help test test-all test-ai test-bot test-sockets test-server test-knowledge test-bench test-bench-api test-bench-sandbox test-bench-worker test-coverage install-test-deps clean-test
 
 # Default target
 help:
@@ -10,6 +10,7 @@ help:
 	@echo "  make test-bot            - Run bot service tests"
 	@echo "  make test-sockets        - Run sockets service tests"
 	@echo "  make test-server         - Run server (Django) tests"
+	@echo "  make test-knowledge      - Run knowledge service tests (needs Postgres and RabbitMQ)"
 	@echo "  make test-bench          - Run all bench-* service tests"
 	@echo "  make test-bench-api      - Run bench-api smoke tests"
 	@echo "  make test-bench-sandbox  - Run bench-sandbox smoke tests"
@@ -37,6 +38,9 @@ test-sockets:
 
 test-server:
 	./run_tests.sh server
+
+test-knowledge:
+	./run_tests.sh knowledge
 
 test-bench: test-bench-api test-bench-sandbox test-bench-worker
 

@@ -65,6 +65,17 @@ test_python_service() {
   fi
 }
 
+test_uv_service() {
+  local svc="$1"
+
+  log INFO "Testing uv service: $svc"
+  require_cmd uv
+  cd "$(service_dir "$svc")" || die "Cannot cd to $(service_dir "$svc")"
+  uv sync --quiet || return 1
+
+  uv run pytest
+}
+
 test_service() {
   local svc="$1"
   local svc_dir
@@ -72,7 +83,9 @@ test_service() {
 
   [[ -d "$svc_dir" ]] || die "Service directory not found: $svc_dir"
 
-  if [[ -f "$svc_dir/requirements.txt" ]] || [[ -f "$svc_dir/requirements-server.txt" ]]; then
+  if [[ -f "$svc_dir/uv.lock" ]]; then
+    test_uv_service "$svc"
+  elif [[ -f "$svc_dir/requirements.txt" ]] || [[ -f "$svc_dir/requirements-server.txt" ]]; then
     test_python_service "$svc"
   else
     log WARN "No tests configured for $svc"

@@ -60,6 +60,10 @@ To run a single pytest test:
 cd services/<svc> && python3 -m pytest tests/test_foo.py::TestBar::test_baz -v
 ```
 
+### Knowledge service
+
+`services/knowledge` uses uv, ruff and ty, not pip, black and flake8. It has its own Makefile (`make help` there). From the root, `./s/ci/lint.sh knowledge`, `./s/ci/test.sh knowledge` and `make test-knowledge` work; its tests need Postgres and RabbitMQ (`docker compose up -d db rabbitmq`) and are not part of a bare `make test`. It owns its tables through Alembic: change `app/models.py`, then `make migration m='...'` in the service directory. `python -m app.admin` inspects and removes stored messages.
+
 ### Lint
 
 Pre-commit (black, isort, flake8, line-length 100) is enforced in CI. Locally:

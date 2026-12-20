@@ -1,3 +1,4 @@
+import asyncio
 import os
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -24,8 +25,21 @@ def settings() -> Settings:
     )
 
 
+async def _create_database_if_missing(settings: Settings) -> None:
+    maintenance = settings.model_copy(update={"db_name": "postgres"})
+    engine = create_async_engine(maintenance.database_url, isolation_level="AUTOCOMMIT")
+    async with engine.connect() as connection:
+        exists = await connection.scalar(
+            text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": settings.db_name}
+        )
+        if not exists:
+            await connection.execute(text(f'CREATE DATABASE "{settings.db_name}"'))
+    await engine.dispose()
+
+
 @pytest.fixture(scope="session")
 def migrated_database(settings: Settings) -> str:
+    asyncio.run(_create_database_if_missing(settings))
     config = Config(str(SERVICE_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(SERVICE_ROOT / "migrations"))
     with pytest.MonkeyPatch.context() as environment:
