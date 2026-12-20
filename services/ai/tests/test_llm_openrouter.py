@@ -47,7 +47,21 @@ class TestOpenRouter:
 
         client = OpenRouter()
 
-        assert client.model_name == "openrouter/free"
+        assert client.model_name == "meta/muse-ember-1.1"
+
+    @pytest.mark.asyncio
+    async def test_prompt_model_default_model_skips_free_pool(self, monkeypatch):
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test_openrouter_key")
+        monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
+        client = OpenRouter()
+        mock_http = _http(_ok("hello"))
+
+        with patch("app.llm.openrouter.httpx.AsyncClient", return_value=mock_http):
+            await client.prompt_model("hi")
+
+        body = mock_http.post.call_args.kwargs["json"]
+        assert body["model"] == "meta/muse-ember-1.1"
+        assert "models" not in body
 
     @pytest.mark.asyncio
     async def test_prompt_model_posts_free_router(self, mock_env_vars):

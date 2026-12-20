@@ -11,7 +11,9 @@ logger = logging.getLogger(__name__)
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODELS_URL = "https://openrouter.ai/api/v1/models"
-DEFAULT_MODEL = "openrouter/free"
+DEFAULT_MODEL = "meta/muse-ember-1.1"
+# Setting OPENROUTER_MODEL to this routes across the free chat pool instead.
+FREE_ROUTER_MODEL = "openrouter/free"
 # OpenRouter rejects a models array longer than this.
 MAX_ROUTED_MODELS = 3
 # openrouter/free also routes to guard models. Their entire reply is a verdict
@@ -29,7 +31,7 @@ _THINK_BLOCK = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTAL
 
 
 class OpenRouter:
-    """Text chat client for the Discord bot. Defaults to the free-model router."""
+    """Text chat client for the Discord bot. Defaults to Muse Ember 1.1."""
 
     def __init__(self):
         self.api_key = os.getenv("OPENROUTER_API_KEY")
@@ -61,7 +63,7 @@ class OpenRouter:
 
     async def _complete(self, http: httpx.AsyncClient, messages: list[dict]) -> str:
         pool = None
-        if self.model_name == DEFAULT_MODEL:
+        if self.model_name == FREE_ROUTER_MODEL:
             pool = await load_free_chat_models(self.api_key, http)
 
         excluded: set[str] = set()
