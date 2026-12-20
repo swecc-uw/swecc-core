@@ -398,6 +398,10 @@ swarm_update_order_for_service() {
     bench-sandbox|server)
       echo "stop-first"
       ;;
+    knowledge)
+      # Two consumers on the capture queue could apply a message after its author's opt-out.
+      echo "stop-first"
+      ;;
     bench-api|bench-worker)
       if swarm_is_single_node; then
         echo "stop-first"

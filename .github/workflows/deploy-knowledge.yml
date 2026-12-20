@@ -1,0 +1,21 @@
+name: Deploy Knowledge
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'services/knowledge/**'
+      - 's/ops/**'
+      - 's/lib.sh'
+      - '.github/workflows/deploy-knowledge.yml'
+      - '.github/workflows/reusable-deploy.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      service: knowledge
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

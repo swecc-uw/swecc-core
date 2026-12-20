@@ -72,3 +72,21 @@ There is no admin page for these tables, so the service ships a command line for
 | `make admin a='opt-outs'` | Members who opted out and when, most recent first |
 
 In production, run it inside the container: `docker exec <container> python -m app.admin stats`.
+
+## Deployment
+
+`.github/workflows/deploy-knowledge.yml` builds the image and deploys it to the Swarm on a push to `main` that touches this directory, and can be run by hand. "Deploy All Services" includes it too.
+
+The service reads its environment from the `knowledge_env` Swarm config, which is kept in `swecc-infra`. The deploy fails until that config exists.
+
+| Variable | Notes |
+|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | The user must be allowed to create the `knowledge` schema, because migrations run when the container starts. |
+| `RABBIT_HOST`, `RABBIT_PORT`, `RABBIT_VHOST` | Same broker as the bot. |
+| `KNOWLEDGE_RABBIT_USER`, `KNOWLEDGE_RABBIT_PASS` | After adding them, run the "RabbitMQ User Setup" workflow for `knowledge` to create the login. |
+| `KNOWLEDGE_CHANNEL_IDS` | Comma-separated channel IDs. Leave empty to deploy without storing anything. |
+| `KNOWLEDGE_MINIMUM_MEMBERSHIP_DAYS`, `KNOWLEDGE_OPT_IN_WAIT_HOURS` | Optional; default to 7 and 24. |
+
+Updates stop the old container before starting the new one. Two containers reading the queue at once could store a message after its author's opt-out; with one, events wait in the queue for the few seconds the service is down.
+
+The image's health check calls `/health`, so a release that cannot start is rolled back.
