@@ -6,11 +6,12 @@ import aio_pika
 import httpx
 from app.config import Settings
 from app.consumer import EXCHANGE
+from app.ids import MessageId
 from app.main import create_app
 from app.models import Message
 from app.store import MessageStore
 from tests.factories import MESSAGE_ID
-from tests.test_events import BOT_DELETE, BOT_EDIT, BOT_MESSAGE, Payload
+from tests.test_events import BOT_DELETE, BOT_EDIT, BOT_MESSAGE, BOT_OPT_OUT, Payload
 
 
 async def eventually(
@@ -50,6 +51,15 @@ async def test_events_published_by_the_bot_reach_the_database(
 
         await publish(BOT_DELETE, "discord.message.delete")
         await eventually(read, lambda row: row is None)
+
+        await publish(BOT_MESSAGE, "discord.message")
+        await eventually(read, lambda row: row is not None)
+        await publish(BOT_OPT_OUT, "discord.knowledge.opt_out")
+        await eventually(read, lambda row: row is None)
+        await publish(BOT_MESSAGE, "discord.message")
+        await publish({**BOT_MESSAGE, "message_id": 7, "discord_id": 4401}, "discord.message")
+        await eventually(lambda: store.get(MessageId(7)), lambda row: row is not None)
+        assert await store.get(MESSAGE_ID) is None
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app), base_url="http://knowledge"

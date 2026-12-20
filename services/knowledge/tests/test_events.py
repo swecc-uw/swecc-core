@@ -2,7 +2,15 @@ import json
 from collections.abc import Mapping
 
 import pytest
-from app.events import MessageCreated, MessageDeleted, MessageEdited, parse_event
+from app.events import (
+    MemberLeft,
+    MemberOptedIn,
+    MemberOptedOut,
+    MessageCreated,
+    MessageDeleted,
+    MessageEdited,
+    parse_event,
+)
 from pydantic import ValidationError
 
 type Payload = Mapping[str, object]
@@ -32,6 +40,13 @@ BOT_DELETE: Payload = {
     "channel_id": 88421,
     "event_type": "message_delete",
 }
+BOT_OPT_OUT: Payload = {
+    "discord_id": 4410,
+    "requested_at": "2026-10-14T22:07:44+00:00",
+    "event_type": "knowledge_opt_out",
+}
+BOT_OPT_IN: Payload = {**BOT_OPT_OUT, "event_type": "knowledge_opt_in"}
+BOT_LEAVE: Payload = {"discord_id": 4410, "event_type": "member_leave"}
 
 
 def body(payload: Payload) -> bytes:
@@ -51,6 +66,15 @@ def test_event_type_selects_edit_and_delete() -> None:
     assert isinstance(parse_event(body(BOT_DELETE)), MessageDeleted)
 
 
+def test_event_type_selects_opt_out_opt_in_and_leave() -> None:
+    opt_out = parse_event(body(BOT_OPT_OUT))
+
+    assert isinstance(opt_out, MemberOptedOut)
+    assert (opt_out.author_id, opt_out.subject) == (4410, "member 4410")
+    assert isinstance(parse_event(body(BOT_OPT_IN)), MemberOptedIn)
+    assert isinstance(parse_event(body(BOT_LEAVE)), MemberLeft)
+
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -62,6 +86,7 @@ def test_event_type_selects_edit_and_delete() -> None:
         pytest.param(
             {**BOT_MESSAGE, "created_at": "2026-10-14T21:07:44"}, id="timestamp without a zone"
         ),
+        pytest.param({"event_type": "knowledge_opt_out"}, id="opt-out that names no member"),
     ],
 )
 def test_payloads_the_service_cannot_trust_are_rejected(payload: Payload) -> None:

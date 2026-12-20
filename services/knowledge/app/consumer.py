@@ -14,7 +14,14 @@ LOGGER = logging.getLogger(__name__)
 
 EXCHANGE = "swecc-bot-exchange"
 QUEUE = "knowledge.discord-message"
-ROUTING_KEYS = ("discord.message", "discord.message.edit", "discord.message.delete")
+ROUTING_KEYS = (
+    "discord.message",
+    "discord.message.edit",
+    "discord.message.delete",
+    "discord.knowledge.opt_out",
+    "discord.knowledge.opt_in",
+    "discord.member.leave",
+)
 
 
 class Delivery(Protocol):
@@ -71,11 +78,11 @@ class CaptureConsumer:
         try:
             outcome = await self._capture.handle(event)
         except Exception:
-            LOGGER.exception("could not apply %s %s", event.event_type, event.message_id)
+            LOGGER.exception("could not apply %s for %s", event.event_type, event.subject)
             await asyncio.sleep(self._retry_delay_seconds)
             await delivery.nack(requeue=True)
             return
-        LOGGER.info("%s %s: %s", event.event_type, event.message_id, outcome)
+        LOGGER.info("%s for %s: %s", event.event_type, event.subject, outcome)
         await delivery.ack()
 
 

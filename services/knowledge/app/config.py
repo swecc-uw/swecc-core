@@ -25,6 +25,7 @@ class Settings(BaseSettings):
 
     knowledge_channel_ids: Annotated[frozenset[ChannelId], NoDecode] = frozenset()
     knowledge_minimum_membership_days: int = 7
+    knowledge_opt_in_wait_hours: int = 24
 
     @field_validator("knowledge_channel_ids", mode="before")
     @classmethod
@@ -55,4 +56,5 @@ class Settings(BaseSettings):
         return CapturePolicy(
             watched_channels=self.knowledge_channel_ids,
             minimum_membership=timedelta(days=self.knowledge_minimum_membership_days),
+            opt_in_wait=timedelta(hours=self.knowledge_opt_in_wait_hours),
         )

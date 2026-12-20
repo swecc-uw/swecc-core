@@ -4,7 +4,7 @@ import sys
 
 from app.config import Settings
 from app.ids import AuthorId, ChannelId, MessageId
-from app.models import Message
+from app.models import Message, OptOut
 from app.store import ChannelStats, MessageStore
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -28,6 +28,7 @@ def parser() -> argparse.ArgumentParser:
     purge = commands.add_parser("purge-author", help="remove every stored message by one author")
     purge.add_argument("author_id", type=int)
     purge.add_argument("--yes", action="store_true", help="required to confirm the removal")
+    commands.add_parser("opt-outs", help="members who opted out, most recent first")
     return root
 
 
@@ -53,6 +54,8 @@ async def run(arguments: argparse.Namespace, store: MessageStore) -> str:
                 return "nothing removed: pass --yes to confirm"
             removed = await store.delete_by_author(AuthorId(arguments.author_id))
             return f"deleted {removed} messages"
+        case "opt-outs":
+            return _opt_outs(await store.opt_outs())
         case _:
             raise ValueError(arguments.command)
 
@@ -78,6 +81,14 @@ def _listing(messages: tuple[Message, ...]) -> str:
         f"{_preview(message.content)}"
         for message in messages
     ]
+    return "\n".join(lines)
+
+
+def _opt_outs(opt_outs: tuple[OptOut, ...]) -> str:
+    if not opt_outs:
+        return "no members have opted out"
+    lines = [f"{'opted out':<18}author"]
+    lines += [f"{row.opted_out_at:%Y-%m-%d %H:%M}  {row.author_id}" for row in opt_outs]
     return "\n".join(lines)
 
 

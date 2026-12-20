@@ -52,6 +52,6 @@ def migrated_database(settings: Settings) -> str:
 async def store(migrated_database: str) -> AsyncGenerator[MessageStore]:
     engine = create_async_engine(migrated_database)
     async with engine.begin() as connection:
-        await connection.execute(text("TRUNCATE knowledge.message"))
+        await connection.execute(text("TRUNCATE knowledge.message, knowledge.opt_out"))
     yield MessageStore(async_sessionmaker(engine, expire_on_commit=False))
     await engine.dispose()

@@ -79,6 +79,15 @@ async def test_purge_author_needs_confirmation_and_spares_other_authors(
     assert await admin(stocked, "stats") != "no messages stored"
 
 
+async def test_opt_outs_lists_members_and_when_they_opted_out(stocked: MessageStore) -> None:
+    await stocked.opt_out(OTHER_AUTHOR, POSTED_AT + timedelta(hours=3))
+
+    lines = (await admin(stocked, "opt-outs")).splitlines()
+
+    assert lines[1].split() == ["2026-10-15", "00:07", str(OTHER_AUTHOR)]
+
+
 async def test_empty_store_says_so(store: MessageStore) -> None:
     assert await admin(store, "stats") == "no messages stored"
     assert await admin(store, "list") == "no messages stored"
+    assert await admin(store, "opt-outs") == "no members have opted out"

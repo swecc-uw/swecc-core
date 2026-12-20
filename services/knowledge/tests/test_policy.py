@@ -6,7 +6,9 @@ from app.policy import CapturePolicy, Verdict
 from tests.factories import POSTED_AT, WATCHED_CHANNEL, created
 
 POLICY = CapturePolicy(
-    watched_channels=frozenset({WATCHED_CHANNEL}), minimum_membership=timedelta(days=7)
+    watched_channels=frozenset({WATCHED_CHANNEL}),
+    minimum_membership=timedelta(days=7),
+    opt_in_wait=timedelta(hours=24),
 )
 
 
