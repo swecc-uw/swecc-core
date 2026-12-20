@@ -1,4 +1,4 @@
-.PHONY: help sync check lint format typecheck test infra run migrate migration check-migrations admin
+.PHONY: help sync check lint format typecheck test infra run migrate migration check-migrations admin evals
 
 help:
 	@echo "make sync                       install dependencies"
@@ -11,6 +11,7 @@ help:
 	@echo "make migration m='add column'   generate a migration from model changes"
 	@echo "make check-migrations           fail if models and migrations disagree"
 	@echo "make admin a='stats'            inspect or remove stored messages"
+	@echo "make evals a='report'           model evals, see evals/README.md"
 
 sync:
 	uv sync
@@ -49,3 +50,6 @@ check-migrations:
 
 admin:
 	uv run python -m app.admin $(a)
+
+evals:
+	uv run python -m evals $(a)

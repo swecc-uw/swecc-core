@@ -55,3 +55,7 @@ There is no admin page for these tables, so the service ships a command line for
 | `make admin a='purge-author AUTHOR_ID --yes'` | Remove every message by one author |
 
 In production, run it inside the container: `docker exec <container> python -m app.admin stats`.
+
+## Model evals
+
+`evals/` compares models on answering questions from stored conversations. See `evals/README.md`.
