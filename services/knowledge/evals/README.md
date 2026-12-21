@@ -23,6 +23,21 @@ uv run --project evals python -m evals --cases evals/cases-hard.json run --model
 uv run --project evals python -m evals --cases evals/cases-hard.json report evals/results/hard.json
 ```
 
+## Through the real service
+
+`run` hands the model a case's messages directly. `ask` measures what a member gets from `/ask`: it stores every case's messages in a scratch database, starts the knowledge service, and puts each question to it. The grade then also covers search, how much the model is shown, and the checks the service applies to the reply. It needs Go, and Postgres on localhost (`make infra`).
+
+```bash
+uv run --project evals python -m evals ask --models anthropic/claude-haiku-5.5 openai/gpt-6-luna --repeats 3
+uv run --project evals python -m evals report evals/results/ask.json
+```
+
+The harness stands in for the ai service, so the model under test receives exactly the prompt the service builds. The service's system prompt and `prompt.py` are the same text; a Go test fails if they drift apart.
+
+Each case's messages go to a channel of their own and a question searches only its case's channel. `--pooled` searches every case's messages for every question, which is closer to a real server. Cases that mention the same company then borrow each other's messages, and a correct citation of another case's message is graded as wrong, so read pooled scores as a lower bound.
+
+The scratch database is `swecc_evals` (`KNOWLEDGE_EVAL_DB_NAME`); it is emptied on every run. `DB_HOST`, `DB_PORT`, `DB_USER` and `DB_PASSWORD` are read as the service reads them. The service's log goes next to the results, as `ask.service.log`. Nothing else may be listening on port 8012.
+
 ## What is measured
 
 | Measure | Meaning |

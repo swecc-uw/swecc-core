@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 from evals.cases import CASES_PATH, load_cases
 from evals.openrouter import OpenRouter
+from evals.pipeline import ask_all
 from evals.provider import ModelId
 from evals.report import grade, render, summarize
 from evals.runner import Run, run
@@ -22,6 +23,17 @@ def _parser() -> argparse.ArgumentParser:
     run_command.add_argument("--models", nargs="+", required=True)
     run_command.add_argument("--repeats", type=int, default=3)
     run_command.add_argument("--out", type=Path, default=RESULTS / "run.json")
+    ask_command = commands.add_parser(
+        "ask", help="put every case to the real knowledge service, once per model"
+    )
+    ask_command.add_argument("--models", nargs="+", required=True)
+    ask_command.add_argument("--repeats", type=int, default=3)
+    ask_command.add_argument("--out", type=Path, default=RESULTS / "ask.json")
+    ask_command.add_argument(
+        "--pooled",
+        action="store_true",
+        help="search every case's messages for each question, not only the case's own",
+    )
     report_command = commands.add_parser("report", help="grade saved answers and write the report")
     report_command.add_argument("run", type=Path, nargs="?", default=RESULTS / "run.json")
     report_command.add_argument("--out", type=Path, default=RESULTS / "report.html")
@@ -35,7 +47,14 @@ async def _run(arguments: argparse.Namespace) -> None:
     async with httpx.AsyncClient(timeout=httpx.Timeout(120)) as client:
         provider = OpenRouter(client, api_key)
         models = tuple(ModelId(model) for model in arguments.models)
-        result = await run(provider, models, load_cases(arguments.cases), arguments.repeats)
+        cases = load_cases(arguments.cases)
+        if arguments.command == "ask":
+            log = arguments.out.with_suffix(".service.log")
+            result = await ask_all(
+                provider, models, cases, arguments.repeats, arguments.pooled, log
+            )
+        else:
+            result = await run(provider, models, cases, arguments.repeats)
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
     arguments.out.write_text(result.model_dump_json(indent=2) + "\n")
     print(f"saved {len(result.attempts)} attempts to {arguments.out}")
@@ -66,7 +85,7 @@ def _print_ranking(result: Run, cases: Path) -> None:
 
 def main() -> None:
     arguments = _parser().parse_args()
-    if arguments.command == "run":
+    if arguments.command in ("run", "ask"):
         asyncio.run(_run(arguments))
     else:
         _report(arguments)
