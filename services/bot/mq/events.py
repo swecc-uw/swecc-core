@@ -26,6 +26,7 @@ class MessageEvent:
     message_id: Optional[int] = None
     created_at: Optional[str] = None
     parent_channel_id: Optional[int] = None
+    in_private_thread: bool = False
     reply_to_id: Optional[int] = None
     author_is_bot: bool = False
     author_verified: bool = False

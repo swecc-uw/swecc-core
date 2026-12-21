@@ -24,6 +24,9 @@ func TestVerdict(t *testing.T) {
 		{"thread inside a watched channel", func(e *MessageCreated) {
 			e.ChannelID, e.ParentChannelID = 99001, new(watchedChannel)
 		}, Eligible},
+		{"private thread inside a watched channel", func(e *MessageCreated) {
+			e.ChannelID, e.ParentChannelID, e.InPrivateThread = 99001, new(watchedChannel), true
+		}, PrivateThread},
 		{"unwatched channel", func(e *MessageCreated) { e.ChannelID = 5 }, ChannelNotWatched},
 		{"bot author", func(e *MessageCreated) { e.AuthorIsBot = true }, AuthorIsBot},
 		{"unverified author", func(e *MessageCreated) { e.AuthorVerified = false }, AuthorNotVerified},

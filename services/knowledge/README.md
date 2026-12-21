@@ -5,6 +5,7 @@ Stores messages from chosen Discord channels so the bot can later answer recruit
 A message is stored when all of these hold:
 
 - its channel, or the parent channel of its thread, is listed in `KNOWLEDGE_CHANNEL_IDS`
+- it is not in a private thread
 - its author is not a bot, holds the verified role, and joined at least `KNOWLEDGE_MINIMUM_MEMBERSHIP_DAYS` days before posting
 - its author has not opted out
 - it has text

@@ -12,6 +12,7 @@ type Verdict string
 const (
 	Eligible          Verdict = "eligible"
 	ChannelNotWatched Verdict = "channel_not_watched"
+	PrivateThread     Verdict = "private_thread"
 	AuthorIsBot       Verdict = "author_is_bot"
 	AuthorNotVerified Verdict = "author_not_verified"
 	AuthorTooNew      Verdict = "author_too_new"
@@ -31,6 +32,9 @@ func (p CapturePolicy) Judge(event MessageCreated) Verdict {
 	switch {
 	case !p.watches(event):
 		return ChannelNotWatched
+	case event.InPrivateThread:
+		// A private thread was written for the few people in it.
+		return PrivateThread
 	case event.AuthorIsBot:
 		return AuthorIsBot
 	case !event.AuthorVerified:
