@@ -24,9 +24,9 @@ const adminUsage = `usage: knowledge admin <command>
   list                          most recent stored messages
        [--channel ID] [--author ID] [--limit N]
   show MESSAGE_ID               one stored message in full
-  delete MESSAGE_ID             remove one stored message
+  delete MESSAGE_ID             remove one stored message for good
   purge-author AUTHOR_ID --yes  remove every stored message by one author, and
-                                turn away any posted until now that arrives later
+                                never store again what they posted until now
   opt-outs                      members who opted out, most recent first`
 
 // RunAdmin runs one admin command and returns what to print.
@@ -82,7 +82,7 @@ func RunAdmin(ctx context.Context, store MessageStore, arguments []string) (stri
 		if err != nil {
 			return "", err
 		}
-		deleted, err := store.Delete(ctx, db.MessageID(messageID))
+		deleted, err := store.AdminDelete(ctx, db.MessageID(messageID))
 		if deleted {
 			return "deleted 1 message", err
 		}

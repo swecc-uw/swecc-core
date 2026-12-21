@@ -114,7 +114,7 @@ func laterStore(store MessageStore, later time.Duration) MessageStore {
 	return store
 }
 
-// The service forgets removals after a week, which is longer than any event
+// The service forgets most removals after a week, which is longer than any event
 // waits in the queue. A backfill reads history at any time, so what it must
 // not bring back has to be remembered for good. spec/Capture.tla finds each
 // of these cases when the rule that covers it is taken out.
@@ -151,6 +151,35 @@ func TestBackfillLongAfterARemovalDoesNotBringTheMessagesBack(t *testing.T) {
 			capture.Store = laterStore(capture.Store, 90*24*time.Hour)
 			handle(t, capture, muchLater)
 			expect(t, "backfill", handle(t, capture, c.backfill), c.want)
+			expect(t, "stored after the backfill", stored(t, capture.Store, messageID), nil)
+		})
+	}
+}
+
+// An admin's removal leaves the messages on Discord and the author a member,
+// so only the service's own record keeps a later backfill from storing them.
+func TestBackfillLongAfterAnAdminRemovalDoesNotBringTheMessagesBack(t *testing.T) {
+	cases := []struct {
+		name    string
+		command []string
+		want    Outcome
+	}{
+		{"purge-author", []string{"purge-author", "4410", "--yes"}, Skipped{PostedBeforePurge}},
+		{"delete", []string{"delete", "1295550012345"}, Skipped{RemovedBeforeArrival}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			capture := testCapture(t)
+			handle(t, capture, created())
+			// A delete on Discord of the same message must not shorten the record.
+			admin(t, capture.Store, c.command...)
+			handle(t, capture, deleted())
+			handle(t, capture, MemberLeft{AuthorID: author, LeftAt: hoursAfterPosting(-1)})
+
+			capture.Store = laterStore(capture.Store, 90*24*time.Hour)
+			handle(t, capture, MemberLeft{AuthorID: otherAuthor, LeftAt: hoursAfterPosting(24 * 90)})
+			handle(t, capture, MessageDeleted{MessageID: 77, ChannelID: watchedChannel})
+			expect(t, "backfill", handle(t, capture, backfilled()), c.want)
 			expect(t, "stored after the backfill", stored(t, capture.Store, messageID), nil)
 		})
 	}

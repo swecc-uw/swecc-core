@@ -43,11 +43,12 @@ func (s MessageStore) atomically(ctx context.Context, work func(*db.Queries) err
 // turn away a message that arrives after it. Only a message that waited in
 // the queue longer than this could slip past. A backfill reads history at any
 // later time, but it cannot read a deleted message, and the policy turns away
-// what a member posted before they last joined. What an opt-out removed has
-// no such second guard, so that purge is remembered for good (forGood below).
+// what a member posted before they last joined. What an opt-out or an admin
+// removed has no such second guard, so that is remembered for good (forGood
+// below).
 const removalMemory = 7 * 24 * time.Hour
 
-// How long a member's purge is remembered.
+// How long a removal is remembered.
 const (
 	forAWeek = false
 	forGood  = true
@@ -146,26 +147,37 @@ func (s MessageStore) Edit(ctx context.Context, e MessageEdited) (bool, error) {
 		if _, err := queries.GetMessage(ctx, e.MessageID); !errors.Is(err, pgx.ErrNoRows) {
 			return err // stored, and this edit is older than the one it has
 		}
-		return withhold(ctx, queries, e.MessageID, s.forgetBefore())
+		return s.withhold(ctx, queries, e.MessageID, forAWeek)
 	})
 	return rows == 1, err
 }
 
-func withhold(ctx context.Context, queries *db.Queries, id db.MessageID, forgetBefore time.Time) error {
-	if err := queries.ForgetWithheldMessagesBefore(ctx, forgetBefore); err != nil {
+func (s MessageStore) withhold(ctx context.Context, queries *db.Queries, id db.MessageID, keep bool) error {
+	if err := queries.ForgetWithheldMessagesBefore(ctx, s.forgetBefore()); err != nil {
 		return err
 	}
-	return queries.RememberWithheldMessage(ctx, id)
+	return queries.RememberWithheldMessage(ctx, db.RememberWithheldMessageParams{MessageID: id, Keep: keep})
 }
 
-// Delete removes the message and withholds it should it arrive again.
+// Delete applies a delete on Discord: it removes the message and withholds it
+// should it arrive again.
 func (s MessageStore) Delete(ctx context.Context, id db.MessageID) (bool, error) {
+	return s.remove(ctx, id, forAWeek)
+}
+
+// AdminDelete does the same for a message that is still on Discord, where a
+// backfill can read it at any time, so it is withheld for good.
+func (s MessageStore) AdminDelete(ctx context.Context, id db.MessageID) (bool, error) {
+	return s.remove(ctx, id, forGood)
+}
+
+func (s MessageStore) remove(ctx context.Context, id db.MessageID, keep bool) (bool, error) {
 	var rows int64
 	err := s.atomically(ctx, func(queries *db.Queries) error {
 		if err := queries.LockMessage(ctx, int64(id)); err != nil {
 			return err
 		}
-		if err := withhold(ctx, queries, id, s.forgetBefore()); err != nil {
+		if err := s.withhold(ctx, queries, id, keep); err != nil {
 			return err
 		}
 		var err error
@@ -176,12 +188,12 @@ func (s MessageStore) Delete(ctx context.Context, id db.MessageID) (bool, error)
 }
 
 // PurgeAuthor removes every stored message of the member and remembers that
-// nothing they posted up to `at` may be stored, so a message of theirs still
-// waiting in the queue is turned away. What they post later is not affected.
+// nothing they posted up to `at` may be stored, so neither a message of theirs
+// still waiting in the queue nor a later backfill brings any back. What they post later is not affected.
 func (s MessageStore) PurgeAuthor(ctx context.Context, author db.AuthorID, at time.Time) (int64, error) {
 	var removed int64
 	err := s.atomically(ctx, func(queries *db.Queries) error {
-		if err := s.purgeThrough(ctx, queries, author, at, forAWeek); err != nil {
+		if err := s.purgeThrough(ctx, queries, author, at, forGood); err != nil {
 			return err
 		}
 		var err error

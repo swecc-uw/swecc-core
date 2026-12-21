@@ -80,9 +80,10 @@ SELECT
     EXISTS (SELECT 1 FROM knowledge.withheld_message d WHERE d.message_id = @message_id) AS withheld;
 
 -- name: RememberWithheldMessage :exec
-INSERT INTO knowledge.withheld_message (message_id)
-VALUES ($1)
-ON CONFLICT (message_id) DO NOTHING;
+INSERT INTO knowledge.withheld_message (message_id, keep)
+VALUES ($1, $2)
+ON CONFLICT (message_id) DO UPDATE
+SET keep = knowledge.withheld_message.keep OR EXCLUDED.keep;
 
 -- name: RememberMemberPurge :exec
 INSERT INTO knowledge.member_purge (author_id, purged_through, keep)
@@ -98,7 +99,7 @@ SELECT EXISTS (SELECT 1 FROM knowledge.member_purge
                WHERE author_id = @author_id AND purged_through >= @since::timestamptz);
 
 -- name: ForgetWithheldMessagesBefore :exec
-DELETE FROM knowledge.withheld_message WHERE recorded_at < $1;
+DELETE FROM knowledge.withheld_message WHERE recorded_at < $1 AND NOT keep;
 
 -- name: ForgetMemberPurgesBefore :exec
 DELETE FROM knowledge.member_purge WHERE recorded_at < $1 AND NOT keep;

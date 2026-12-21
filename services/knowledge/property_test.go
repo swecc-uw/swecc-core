@@ -305,7 +305,7 @@ func TestAMessageRacingItsEditNeverKeepsTheOldText(t *testing.T) {
 // A backfill long after the events: the week of removal memory has passed,
 // and every message Discord still has is sent again, stamped with its
 // author's join date as Discord gives it now. Whatever the history was,
-// nothing a member removed may come back. spec/Capture.tla proves this for
+// nothing a member or an admin removed may come back. spec/Capture.tla proves this for
 // the protocol; here rapid tries it on the real service.
 func TestBackfillAfterAnyHistoryBringsNothingRemovedBack(t *testing.T) {
 	ctx := context.Background()
@@ -317,6 +317,7 @@ func TestBackfillAfterAnyHistoryBringsNothingRemovedBack(t *testing.T) {
 		want := newReference(capture.Policy)
 		onDiscord := map[db.MessageID]MessageCreated{}
 		rejoined := map[db.AuthorID]time.Time{}
+		deletedByAdmin := map[db.MessageID]bool{}
 
 		for _, event := range rapid.SliceOfN(anyEvent(capture.Policy), 1, 40).Draw(t, "events") {
 			if _, err := capture.Handle(ctx, event); err != nil {
@@ -336,12 +337,30 @@ func TestBackfillAfterAnyHistoryBringsNothingRemovedBack(t *testing.T) {
 					rejoined[e.AuthorID] = back
 				}
 			}
+
+			switch rapid.SampledFrom([]string{"", "", "", "", "purge", "delete"}).Draw(t, "admin") {
+			case "purge":
+				member := rapid.SampledFrom(someAuthors).Draw(t, "purged member")
+				at := postedAt.Add(time.Duration(rapid.IntRange(0, int(3*capture.Policy.OptInWait/time.Minute)).Draw(t, "purged at")) * time.Minute)
+				if _, err := capture.Store.PurgeAuthor(ctx, member, at); err != nil {
+					t.Fatal(err)
+				}
+				want.purge(member, at)
+			case "delete":
+				id := rapid.SampledFrom(someMessages).Draw(t, "deleted by admin")
+				if _, err := capture.Store.AdminDelete(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+				deletedByAdmin[id] = true
+			}
 		}
 
-		// Months pass, and some other member's removal makes the service forget old rows.
+		// Months pass, and some other removals make the service forget old rows.
 		capture.Store = laterStore(capture.Store, 90*24*time.Hour)
-		if _, err := capture.Handle(ctx, MemberLeft{AuthorID: 1, LeftAt: postedAt}); err != nil {
-			t.Fatal(err)
+		for _, removal := range []Event{MemberLeft{AuthorID: 1, LeftAt: postedAt}, MessageDeleted{MessageID: 77}} {
+			if _, err := capture.Handle(ctx, removal); err != nil {
+				t.Fatal(err)
+			}
 		}
 
 		for _, id := range slices.Sorted(maps.Keys(onDiscord)) {
@@ -363,11 +382,14 @@ func TestBackfillAfterAnyHistoryBringsNothingRemovedBack(t *testing.T) {
 				t.Fatalf("message %d is stored although member %d has opted out", id, message.Author)
 			}
 			if purged, ever := want.purged[message.Author]; ever && !message.CreatedAt.After(purged) {
-				t.Fatalf("message %d from %s is stored although member %d left or opted out at %s",
+				t.Fatalf("message %d from %s is stored although member %d left, opted out or was purged at %s",
 					id, message.CreatedAt, message.Author, purged)
 			}
 			if _, exists := onDiscord[id]; !exists {
 				t.Fatalf("message %d is stored although it was deleted", id)
+			}
+			if deletedByAdmin[id] {
+				t.Fatalf("message %d is stored although an admin deleted it", id)
 			}
 		}
 	})

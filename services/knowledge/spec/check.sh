@@ -52,8 +52,21 @@ if ! grep -q "Invariant RemovalsAlwaysWin is violated" "$work/forgetful.log"; th
 fi
 echo "Found, as expected: which is why the service keeps an opt-out purge for good."
 
-echo "Admin purge, two consumers: nothing posted before it may be stored after it."
-must_hold AdminPurge.cfg
+echo "Admin purge or delete, two consumers: what it removed may not be stored after it."
+must_hold AdminRemovals.cfg
+
+echo "Backfill after admin removals, two consumers: nothing an admin removed may come back."
+must_hold BackfillAdmin.cfg
+
+echo "Backfill, admin removals forgotten after a week: TLC must find the message that comes back."
+tlc BackfillAdminForgetful.cfg > "$work/admin.log" || true
+if ! grep -q "Invariant RemovalsAlwaysWin is violated" "$work/admin.log"; then
+    cat "$work/admin.log"
+    echo "Expected a violation when an admin removal is forgotten. If a backfill is"
+    echo "now safe without keeping it, drop withheld_message.keep and this check."
+    exit 1
+fi
+echo "Found, as expected: which is why the service keeps an admin removal for good."
 
 echo "Two consumers: TLC must find that publish order is not always kept."
 tlc TwoConsumersInOrder.cfg > "$work/order.log" || true

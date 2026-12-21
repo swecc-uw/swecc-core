@@ -180,7 +180,7 @@ func (q *Queries) ForgetMemberPurgesBefore(ctx context.Context, recordedAt time.
 }
 
 const forgetWithheldMessagesBefore = `-- name: ForgetWithheldMessagesBefore :exec
-DELETE FROM knowledge.withheld_message WHERE recorded_at < $1
+DELETE FROM knowledge.withheld_message WHERE recorded_at < $1 AND NOT keep
 `
 
 func (q *Queries) ForgetWithheldMessagesBefore(ctx context.Context, recordedAt time.Time) error {
@@ -413,13 +413,19 @@ func (q *Queries) RememberMemberPurge(ctx context.Context, arg RememberMemberPur
 }
 
 const rememberWithheldMessage = `-- name: RememberWithheldMessage :exec
-INSERT INTO knowledge.withheld_message (message_id)
-VALUES ($1)
-ON CONFLICT (message_id) DO NOTHING
+INSERT INTO knowledge.withheld_message (message_id, keep)
+VALUES ($1, $2)
+ON CONFLICT (message_id) DO UPDATE
+SET keep = knowledge.withheld_message.keep OR EXCLUDED.keep
 `
 
-func (q *Queries) RememberWithheldMessage(ctx context.Context, messageID MessageID) error {
-	_, err := q.db.Exec(ctx, rememberWithheldMessage, messageID)
+type RememberWithheldMessageParams struct {
+	MessageID MessageID
+	Keep      bool
+}
+
+func (q *Queries) RememberWithheldMessage(ctx context.Context, arg RememberWithheldMessageParams) error {
+	_, err := q.db.Exec(ctx, rememberWithheldMessage, arg.MessageID, arg.Keep)
 	return err
 }
 

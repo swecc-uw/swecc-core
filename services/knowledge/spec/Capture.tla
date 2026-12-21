@@ -34,8 +34,9 @@ CONSTANTS
     MessageIds,  \* messages the member may post, e.g. 1..2
     MaxEvents,   \* how many live events the bot publishes in one run
     MaxBackfills,     \* how many messages a backfill reads from history
-    MaxPurges,        \* how many times an admin runs purge-author
-    KeepOptOutPurges  \* TRUE as the service is built: an opt-out purge is never forgotten
+    MaxAdminRemovals, \* how many times an admin runs purge-author or delete
+    KeepOptOutPurges,  \* TRUE as the service is built: an opt-out purge is never forgotten
+    KeepAdminRemovals  \* TRUE as the service is built: nor is what an admin removed
 
 VARIABLES
     queue,      \* RabbitMQ: events waiting, oldest first
@@ -46,6 +47,7 @@ VARIABLES
     deleted,    \* database: message ids in knowledge.withheld_message
     purged,     \* database: knowledge.member_purge, nothing posted up to this time may be stored
     kept,       \* database: whether that row is kept for good (member_purge.keep)
+    keptIds,    \* database: the ids in `deleted` that are kept for good (withheld_message.keep)
     postedAt,   \* when each message was posted (created_at), 0 if not yet
     count,      \* bot: events published so far, which also serves as the clock
     wantStored, \* what `stored` should be once everything is applied
@@ -55,12 +57,14 @@ VARIABLES
     leftAt,     \* Discord: when the member last left; their join date is later than this
     pending,    \* backfill: messages read from history and not yet published
     backfills,  \* backfill: messages read from history so far
-    purges      \* admin: purge-author runs so far
+    adminDeleted,  \* admin: messages removed with delete; unlike `gone`, still on Discord
+    adminRemovals  \* admin: purge-author and delete runs so far
 
-database == <<stored, optedOut, deleted, purged, kept>>
+database == <<stored, optedOut, deleted, purged, kept, keptIds>>
 discord == <<postedAt, gone, leftAt>>
+admin == <<adminDeleted, adminRemovals>>
 backfill == <<pending, backfills>>
-bot == <<count, wantStored, wantOut, wantPurged, discord, backfill, purges>>
+bot == <<count, wantStored, wantOut, wantPurged, discord, backfill, admin>>
 vars == <<queue, inflight, phase, database, bot>>
 
 \* `at` is the time the bot stamps on the event; for a message, when it was
@@ -90,7 +94,9 @@ TypeOK ==
     /\ count \in Times
     /\ wantStored \subseteq MessageIds
     /\ wantOut \in BOOLEAN
-    /\ purges \in 0..MaxPurges
+    /\ keptIds \subseteq MessageIds
+    /\ adminDeleted \subseteq MessageIds
+    /\ adminRemovals \in 0..MaxAdminRemovals
 
 Init ==
     /\ queue = <<>>
@@ -110,7 +116,9 @@ Init ==
     /\ count = 0
     /\ wantStored = {}
     /\ wantOut = FALSE
-    /\ purges = 0
+    /\ keptIds = {}
+    /\ adminDeleted = {}
+    /\ adminRemovals = 0
 
 Max(a, b) == IF a > b THEN a ELSE b
 
@@ -122,7 +130,7 @@ Publish(type, id) ==
     /\ count < MaxEvents
     /\ count' = count + 1
     /\ queue' = Append(queue, Event(type, id, count + 1, IF type = "message" THEN leftAt ELSE 0))
-    /\ UNCHANGED <<inflight, phase, database, backfill, purges>>
+    /\ UNCHANGED <<inflight, phase, database, backfill, admin>>
 
 PostMessage(m) ==
     /\ postedAt[m] = 0
@@ -173,16 +181,16 @@ ReadHistory(m) ==
     /\ m \notin gone
     /\ backfills' = backfills + 1
     /\ pending' = pending \cup {[id |-> m, joined |-> leftAt]}
-    /\ UNCHANGED <<queue, inflight, phase, database, count, wantStored, wantOut, wantPurged, discord, purges>>
+    /\ UNCHANGED <<queue, inflight, phase, database, count, wantStored, wantOut, wantPurged, discord, admin>>
 
 SendBackfilled(p) ==
     /\ p \in pending
     /\ pending' = pending \ {p}
     /\ queue' = Append(queue, Event("message", p.id, postedAt[p.id], p.joined))
-    /\ wantStored' = IF wantOut \/ p.id \in gone \/ postedAt[p.id] <= wantPurged
+    /\ wantStored' = IF wantOut \/ p.id \in gone \cup adminDeleted \/ postedAt[p.id] <= wantPurged
                       THEN wantStored
                       ELSE wantStored \cup {p.id}
-    /\ UNCHANGED <<inflight, phase, database, count, wantOut, wantPurged, discord, backfills, purges>>
+    /\ UNCHANGED <<inflight, phase, database, count, wantOut, wantPurged, discord, backfills, admin>>
 
 (***************************************************************************)
 (* An admin runs purge-author (PurgeAuthor in store.go).  It works on the  *)
@@ -191,13 +199,26 @@ SendBackfilled(p) ==
 (* Events published before it may still be waiting.                        *)
 (***************************************************************************)
 AdminPurge ==
-    /\ purges < MaxPurges
-    /\ purges' = purges + 1
+    /\ adminRemovals < MaxAdminRemovals
+    /\ adminRemovals' = adminRemovals + 1
     /\ stored' = {}
     /\ purged' = Max(purged, count)
+    /\ kept' = (kept \/ KeepAdminRemovals)
     /\ wantStored' = {}
     /\ wantPurged' = count
-    /\ UNCHANGED <<queue, inflight, phase, optedOut, deleted, kept, count, wantOut, discord, backfill>>
+    /\ UNCHANGED <<queue, inflight, phase, optedOut, deleted, keptIds, count, wantOut, discord, backfill, adminDeleted>>
+
+\* An admin runs delete (AdminDelete in store.go), also directly.
+AdminDelete(m) ==
+    /\ adminRemovals < MaxAdminRemovals
+    /\ postedAt[m] > 0
+    /\ adminRemovals' = adminRemovals + 1
+    /\ adminDeleted' = adminDeleted \cup {m}
+    /\ stored' = stored \ {m}
+    /\ deleted' = deleted \cup {m}
+    /\ keptIds' = IF KeepAdminRemovals THEN keptIds \cup {m} ELSE keptIds
+    /\ wantStored' = wantStored \ {m}
+    /\ UNCHANGED <<queue, inflight, phase, optedOut, purged, kept, count, wantOut, wantPurged, discord, backfill>>
 
 (***************************************************************************)
 (* A consumer.  Each action is one database transaction or one AMQP        *)
@@ -228,14 +249,14 @@ InsertUnlessRemoved(c) ==
                      \/ optedOut \/ inflight[c].id \in deleted \/ inflight[c].at <= purged
                   THEN stored
                   ELSE stored \cup {inflight[c].id}
-    /\ UNCHANGED <<optedOut, deleted, purged, kept>>
+    /\ UNCHANGED <<optedOut, deleted, purged, kept, keptIds>>
 
 \* Delete: remove the message and remember that it was deleted.
 ApplyDelete(c) ==
     /\ Applying(c, "delete")
     /\ stored' = stored \ {inflight[c].id}
     /\ deleted' = deleted \cup {inflight[c].id}
-    /\ UNCHANGED <<optedOut, purged, kept>>
+    /\ UNCHANGED <<optedOut, purged, kept, keptIds>>
 
 \* OptOut: record it, remove the member's messages, remember the time.
 ApplyOptOut(c) ==
@@ -244,7 +265,7 @@ ApplyOptOut(c) ==
     /\ stored' = {}
     /\ purged' = Max(purged, inflight[c].at)
     /\ kept' = (kept \/ KeepOptOutPurges)
-    /\ UNCHANGED deleted
+    /\ UNCHANGED <<deleted, keptIds>>
 
 \* OptIn: ignored unless the member is opted out and has not left or opted
 \* out again since it was requested.  Capture resumes from that time, not
@@ -254,14 +275,14 @@ ApplyOptIn(c) ==
     /\ IF optedOut /\ inflight[c].at > purged
        THEN optedOut' = FALSE /\ purged' = inflight[c].at /\ kept' = (kept \/ KeepOptOutPurges)
        ELSE UNCHANGED <<optedOut, purged, kept>>
-    /\ UNCHANGED <<stored, deleted>>
+    /\ UNCHANGED <<stored, deleted, keptIds>>
 
 \* Leave: remove what the member posted until then, remember the time.
 ApplyLeave(c) ==
     /\ Applying(c, "leave")
     /\ stored' = {m \in stored : postedAt[m] > inflight[c].at}
     /\ purged' = Max(purged, inflight[c].at)
-    /\ UNCHANGED <<optedOut, deleted, kept>>
+    /\ UNCHANGED <<optedOut, deleted, kept, keptIds>>
 
 Ack(c) ==
     /\ phase[c] = "applied"
@@ -280,18 +301,18 @@ Fail(c) ==
 
 \* The database forgets removals after a week (removalMemory in store.go).
 \* No event waits in the queue that long, so this happens only when nothing
-\* is waiting; a purge that came from an opt-out is kept.
+\* is waiting; what came from an opt-out or an admin is kept.
 Forget ==
     /\ queue = <<>>
     /\ pending = {}
     /\ \A c \in Consumers : phase[c] = "idle"
-    /\ deleted /= {} \/ (purged /= 0 /\ ~kept)
-    /\ deleted' = {}
+    /\ deleted /= keptIds \/ (purged /= 0 /\ ~kept)
+    /\ deleted' = keptIds
     /\ purged' = IF kept THEN purged ELSE 0
-    /\ UNCHANGED <<queue, inflight, phase, stored, optedOut, kept, bot>>
+    /\ UNCHANGED <<queue, inflight, phase, stored, optedOut, kept, keptIds, bot>>
 
 Next ==
-    \/ \E m \in MessageIds : PostMessage(m) \/ DeleteMessage(m)
+    \/ \E m \in MessageIds : PostMessage(m) \/ DeleteMessage(m) \/ AdminDelete(m)
     \/ OptOut
     \/ OptIn
     \/ Leave
