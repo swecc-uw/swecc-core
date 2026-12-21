@@ -16,6 +16,12 @@ type KnowledgeBackfillProgress struct {
 	UpdatedAt       time.Time
 }
 
+type KnowledgeMemberPurge struct {
+	AuthorID      AuthorID
+	PurgedThrough time.Time
+	RecordedAt    time.Time
+}
+
 type KnowledgeMessage struct {
 	MessageID       MessageID
 	ChannelID       ChannelID
@@ -31,4 +37,9 @@ type KnowledgeMessage struct {
 type KnowledgeOptOut struct {
 	AuthorID   AuthorID
 	OptedOutAt time.Time
+}
+
+type KnowledgeWithheldMessage struct {
+	MessageID  MessageID
+	RecordedAt time.Time
 }

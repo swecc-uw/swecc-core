@@ -15,7 +15,7 @@ const (
 	botDelete = `{"message_id": 1295550012345, "channel_id": 88421, "event_type": "message_delete"}`
 	botOptOut = `{"discord_id": 4410, "requested_at": "2026-10-14T22:07:44+00:00", "event_type": "knowledge_opt_out"}`
 	botOptIn  = `{"discord_id": 4410, "requested_at": "2026-10-14T22:07:44+00:00", "event_type": "knowledge_opt_in"}`
-	botLeave  = `{"discord_id": 4410, "event_type": "member_leave"}`
+	botLeave  = `{"discord_id": 4410, "left_at": "2026-10-14T22:07:44+00:00", "event_type": "member_leave"}`
 	// What the bot's backfill sends: a message read from history, then the page's checkpoint.
 	botBackfillMessage = `{"discord_id": 4410, "channel_id": 88421, "content": "got my invite 9 days after",
 		"event_type": "message_backfill", "message_id": 1295550012345, "created_at": "2026-10-14T21:07:44+00:00",

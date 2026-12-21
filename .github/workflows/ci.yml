@@ -350,6 +350,15 @@ jobs:
       - name: Run tests
         run: go test -race -v ./...
 
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Model-check the capture protocol
+        run: make verify-spec
+
   build:
     name: Build Docker Images
     needs: detect-changes

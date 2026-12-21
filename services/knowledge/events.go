@@ -55,6 +55,7 @@ type MemberOptedIn struct {
 
 type MemberLeft struct {
 	AuthorID db.AuthorID
+	LeftAt   time.Time
 }
 
 // BackfillCheckpoint follows the messages of one page of a backfill: the bot
@@ -166,7 +167,10 @@ func ParseEvent(body []byte) (Event, error) {
 			RequestedAt: required[time.Time](p, "requested_at"),
 		}
 	case "member_leave":
-		event = MemberLeft{AuthorID: required[db.AuthorID](p, "discord_id")}
+		event = MemberLeft{
+			AuthorID: required[db.AuthorID](p, "discord_id"),
+			LeftAt:   required[time.Time](p, "left_at"),
+		}
 	case "knowledge_backfill_checkpoint":
 		checkpoint := BackfillCheckpoint{
 			ChannelID:       required[db.ChannelID](p, "channel_id"),
