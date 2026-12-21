@@ -18,7 +18,7 @@ from APIs.SweccAPI import SweccAPI
 from discord.ext import commands
 from dotenv import load_dotenv
 from mq.capture import build_delete_events, build_edit_event, build_message_event
-from mq.events import DiscordEventType, MemberLeaveEvent, ReactionEvent
+from mq.events import ChannelDeleteEvent, DiscordEventType, MemberLeaveEvent, ReactionEvent
 from settings.context import BotContext
 from tasks.index import start_daily_tasks
 
@@ -100,6 +100,16 @@ async def on_raw_message_delete(payload: discord.RawMessageDeleteEvent):
 async def on_raw_bulk_message_delete(payload: discord.RawBulkMessageDeleteEvent):
     for event in build_delete_events(sorted(payload.message_ids), payload.channel_id):
         await mq.producers.publish_message_delete_event(event)
+
+
+@client.event
+async def on_raw_thread_delete(payload: discord.RawThreadDeleteEvent):
+    await mq.producers.publish_channel_delete_event(ChannelDeleteEvent(payload.thread_id))
+
+
+@client.event
+async def on_guild_channel_delete(channel: discord.abc.GuildChannel):
+    await mq.producers.publish_channel_delete_event(ChannelDeleteEvent(channel.id))
 
 
 @client.event

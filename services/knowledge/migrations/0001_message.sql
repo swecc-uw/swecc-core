@@ -15,5 +15,14 @@ CREATE TABLE knowledge.message (
 
 CREATE INDEX ix_message_channel_created ON knowledge.message (channel_id, created_at);
 
+-- Channels and threads deleted on Discord, so that a message which reaches the
+-- service after its channel was deleted is not stored. Discord never reuses
+-- an ID, so the rows are kept.
+CREATE TABLE knowledge.deleted_channel (
+    channel_id bigint      PRIMARY KEY,
+    deleted_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- +goose Down
+DROP TABLE knowledge.deleted_channel;
 DROP TABLE knowledge.message;

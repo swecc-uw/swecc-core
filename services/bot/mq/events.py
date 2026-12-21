@@ -12,6 +12,7 @@ class DiscordEventType(str, Enum):
     REACTION_REMOVE = "reaction_remove"
     MESSAGE_EDIT = "message_edit"
     MESSAGE_DELETE = "message_delete"
+    CHANNEL_DELETE = "channel_delete"
     KNOWLEDGE_OPT_OUT = "knowledge_opt_out"
     KNOWLEDGE_OPT_IN = "knowledge_opt_in"
     MEMBER_LEAVE = "member_leave"
@@ -28,6 +29,7 @@ class MessageEvent:
     message_id: Optional[int] = None
     created_at: Optional[str] = None
     parent_channel_id: Optional[int] = None
+    in_private_thread: bool = False
     reply_to_id: Optional[int] = None
     author_is_bot: bool = False
     author_verified: bool = False
@@ -48,6 +50,14 @@ class MessageDeleteEvent:
     message_id: int
     channel_id: int
     event_type: DiscordEventType = DiscordEventType.MESSAGE_DELETE
+
+
+@dataclass
+class ChannelDeleteEvent:
+    """A deleted channel or thread; Discord documents no delete events for its messages."""
+
+    channel_id: int
+    event_type: DiscordEventType = DiscordEventType.CHANNEL_DELETE
 
 
 @dataclass

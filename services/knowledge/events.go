@@ -19,6 +19,7 @@ type MessageCreated struct {
 	MessageID       db.MessageID
 	ChannelID       db.ChannelID
 	ParentChannelID *db.ChannelID
+	InPrivateThread bool
 	ReplyToID       *db.MessageID
 	AuthorID        db.AuthorID
 	AuthorIsBot     bool
@@ -135,6 +136,7 @@ func ParseEvent(body []byte) (Event, error) {
 			MessageID:       required[db.MessageID](p, "message_id"),
 			ChannelID:       required[db.ChannelID](p, "channel_id"),
 			ParentChannelID: nullable[db.ChannelID](p, "parent_channel_id"),
+			InPrivateThread: required[bool](p, "in_private_thread"),
 			ReplyToID:       nullable[db.MessageID](p, "reply_to_id"),
 			AuthorID:        required[db.AuthorID](p, "discord_id"),
 			AuthorIsBot:     required[bool](p, "author_is_bot"),
@@ -156,6 +158,8 @@ func ParseEvent(body []byte) (Event, error) {
 			MessageID: required[db.MessageID](p, "message_id"),
 			ChannelID: required[db.ChannelID](p, "channel_id"),
 		}
+	case "channel_delete":
+		event = ChannelDeleted{ChannelID: required[db.ChannelID](p, "channel_id")}
 	case "knowledge_opt_out":
 		event = MemberOptedOut{
 			AuthorID:    required[db.AuthorID](p, "discord_id"),

@@ -161,7 +161,7 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	// applied in order, so once the second is stored the first was skipped.
 	fromSomeoneElse := `{"discord_id": 4401, "channel_id": 88421, "content": "same here",
 		"event_type": "message", "message_id": 7, "created_at": "2026-10-14T23:00:00+00:00",
-		"parent_channel_id": null, "reply_to_id": null, "author_is_bot": false,
+		"parent_channel_id": null, "in_private_thread": false, "reply_to_id": null, "author_is_bot": false,
 		"author_verified": true, "author_joined_at": "2025-09-01T00:00:00+00:00"}`
 	publish("discord.message", botMessage)
 	publish("discord.message", "not json")
@@ -189,4 +189,7 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, "health", health, Health{ConsumerConnected: true, WatchedChannels: 1})
+
+	publish("discord.channel.delete", botChannelDelete)
+	eventually(t, "the channel purge", func() bool { return stored(t, store, 7) == nil })
 }

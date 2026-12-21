@@ -21,6 +21,11 @@ type KnowledgeBackfillProgress struct {
 	UpdatedAt       time.Time
 }
 
+type KnowledgeDeletedChannel struct {
+	ChannelID ChannelID
+	DeletedAt time.Time
+}
+
 type KnowledgeMemberPurge struct {
 	AuthorID      AuthorID
 	PurgedThrough time.Time

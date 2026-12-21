@@ -185,6 +185,20 @@ func (q *Queries) DeleteMessagesByAuthorThrough(ctx context.Context, arg DeleteM
 	return result.RowsAffected(), nil
 }
 
+const deleteMessagesByChannel = `-- name: DeleteMessagesByChannel :execrows
+DELETE FROM knowledge.message
+WHERE channel_id = $1 OR parent_channel_id = $1
+`
+
+// A channel's messages include those in the threads under it.
+func (q *Queries) DeleteMessagesByChannel(ctx context.Context, channelID ChannelID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMessagesByChannel, channelID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteOptOut = `-- name: DeleteOptOut :exec
 DELETE FROM knowledge.opt_out WHERE author_id = $1
 `
@@ -272,7 +286,9 @@ const insertMessage = `-- name: InsertMessage :execrows
 
 INSERT INTO knowledge.message
     (message_id, channel_id, parent_channel_id, reply_to_id, author_id, content, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+SELECT $1, $2, $3, $4, $5, $6, $7
+WHERE NOT EXISTS (SELECT 1 FROM knowledge.deleted_channel d
+                  WHERE d.channel_id IN ($2, $3))
 ON CONFLICT (message_id) DO NOTHING
 `
 
@@ -288,6 +304,7 @@ type InsertMessageParams struct {
 
 // Every query the service runs. `make generate` turns this file into typed Go
 // functions in db/, checked against the tables in migrations/.
+// Inserts nothing when the message's channel, or its thread's parent, was deleted.
 func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertMessage,
 		arg.MessageID,
@@ -349,13 +366,34 @@ func (q *Queries) LockAsker(ctx context.Context, askerID int64) error {
 	return err
 }
 
+const lockChannel = `-- name: LockChannel :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.channel', $1::bigint))
+`
+
+func (q *Queries) LockChannel(ctx context.Context, channelID int64) error {
+	_, err := q.db.Exec(ctx, lockChannel, channelID)
+	return err
+}
+
+const lockChannelShared = `-- name: LockChannelShared :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('knowledge.channel', $1::bigint))
+`
+
+// Shared, so that storing messages in the same channel does not wait on each
+// other, only on the deletion of the channel.
+func (q *Queries) LockChannelShared(ctx context.Context, channelID int64) error {
+	_, err := q.db.Exec(ctx, lockChannelShared, channelID)
+	return err
+}
+
 const lockMember = `-- name: LockMember :exec
 SELECT pg_advisory_xact_lock(hashtextextended('knowledge.member', $1::bigint))
 `
 
-// The member lock and the message lock are held until the transaction ends.
-// Storing a message takes both, a removal takes the one for what it removes,
-// so a removal cannot land between the checks below and the insert.
+// These locks are held until the transaction ends. Storing a message takes
+// the ones for its author, itself, its channel and its thread; a removal takes
+// the one for what it removes, so it cannot land between the checks below and
+// the insert.
 func (q *Queries) LockMember(ctx context.Context, authorID int64) error {
 	_, err := q.db.Exec(ctx, lockMember, authorID)
 	return err
@@ -503,7 +541,7 @@ type PurgedSinceParams struct {
 	Since    time.Time
 }
 
-// True when the member left or opted out at or after the given time.
+// True when the member left, opted out or was purged at or after the given time.
 func (q *Queries) PurgedSince(ctx context.Context, arg PurgedSinceParams) (bool, error) {
 	row := q.db.QueryRow(ctx, purgedSince, arg.AuthorID, arg.Since)
 	var exists bool
@@ -587,6 +625,17 @@ func (q *Queries) RecordOptOut(ctx context.Context, arg RecordOptOutParams) erro
 	return err
 }
 
+const rememberDeletedChannel = `-- name: RememberDeletedChannel :exec
+INSERT INTO knowledge.deleted_channel (channel_id)
+VALUES ($1)
+ON CONFLICT (channel_id) DO NOTHING
+`
+
+func (q *Queries) RememberDeletedChannel(ctx context.Context, channelID ChannelID) error {
+	_, err := q.db.Exec(ctx, rememberDeletedChannel, channelID)
+	return err
+}
+
 const rememberMemberPurge = `-- name: RememberMemberPurge :exec
 INSERT INTO knowledge.member_purge (author_id, purged_through, keep)
 VALUES ($1, $2, $3)
@@ -623,26 +672,40 @@ SELECT
     EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = $1) AS opted_out,
     EXISTS (SELECT 1 FROM knowledge.member_purge p
             WHERE p.author_id = $1 AND p.purged_through >= $2::timestamptz) AS purged,
-    EXISTS (SELECT 1 FROM knowledge.withheld_message d WHERE d.message_id = $3) AS withheld
+    EXISTS (SELECT 1 FROM knowledge.withheld_message d WHERE d.message_id = $3) AS withheld,
+    EXISTS (SELECT 1 FROM knowledge.deleted_channel c
+            WHERE c.channel_id = ANY($4::bigint[])) AS channel_deleted
 `
 
 type RemovalsCoveringParams struct {
-	AuthorID  AuthorID
-	CreatedAt time.Time
-	MessageID MessageID
+	AuthorID   AuthorID
+	CreatedAt  time.Time
+	MessageID  MessageID
+	ChannelIds []int64
 }
 
 type RemovalsCoveringRow struct {
-	OptedOut bool
-	Purged   bool
-	Withheld bool
+	OptedOut       bool
+	Purged         bool
+	Withheld       bool
+	ChannelDeleted bool
 }
 
 // Why a message must not be stored, if it must not.
 func (q *Queries) RemovalsCovering(ctx context.Context, arg RemovalsCoveringParams) (RemovalsCoveringRow, error) {
-	row := q.db.QueryRow(ctx, removalsCovering, arg.AuthorID, arg.CreatedAt, arg.MessageID)
+	row := q.db.QueryRow(ctx, removalsCovering,
+		arg.AuthorID,
+		arg.CreatedAt,
+		arg.MessageID,
+		arg.ChannelIds,
+	)
 	var i RemovalsCoveringRow
-	err := row.Scan(&i.OptedOut, &i.Purged, &i.Withheld)
+	err := row.Scan(
+		&i.OptedOut,
+		&i.Purged,
+		&i.Withheld,
+		&i.ChannelDeleted,
+	)
 	return i, err
 }
 

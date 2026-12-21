@@ -30,6 +30,8 @@ sql:
             go_type: {type: ChannelID, pointer: true}
           - column: knowledge.message.author_id
             go_type: {type: AuthorID}
+          - column: knowledge.deleted_channel.channel_id
+            go_type: {type: ChannelID}
           - column: knowledge.opt_out.author_id
             go_type: {type: AuthorID}
           - column: knowledge.ask.asker_id

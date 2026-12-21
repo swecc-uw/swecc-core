@@ -251,7 +251,7 @@ func changesDuringAnAnswer(t *testing.T, store MessageStore) map[string]func() {
 			must(err)
 		},
 		"author purged": func() {
-			_, err := store.DeleteByAuthor(t.Context(), otherAuthor)
+			_, err := store.PurgeAuthor(t.Context(), otherAuthor, postedAt.Add(time.Hour))
 			must(err)
 		},
 	}

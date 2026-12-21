@@ -1,10 +1,13 @@
 -- Every query the service runs. `make generate` turns this file into typed Go
 -- functions in db/, checked against the tables in migrations/.
 
+-- Inserts nothing when the message's channel, or its thread's parent, was deleted.
 -- name: InsertMessage :execrows
 INSERT INTO knowledge.message
     (message_id, channel_id, parent_channel_id, reply_to_id, author_id, content, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+SELECT @message_id, @channel_id, @parent_channel_id, @reply_to_id, @author_id, @content, @created_at
+WHERE NOT EXISTS (SELECT 1 FROM knowledge.deleted_channel d
+                  WHERE d.channel_id IN (@channel_id, @parent_channel_id))
 ON CONFLICT (message_id) DO NOTHING;
 
 -- name: EditMessage :execrows
@@ -18,6 +21,16 @@ DELETE FROM knowledge.message WHERE message_id = $1;
 
 -- name: DeleteMessagesByAuthor :execrows
 DELETE FROM knowledge.message WHERE author_id = $1;
+
+-- A channel's messages include those in the threads under it.
+-- name: DeleteMessagesByChannel :execrows
+DELETE FROM knowledge.message
+WHERE channel_id = @channel_id OR parent_channel_id = @channel_id;
+
+-- name: RememberDeletedChannel :exec
+INSERT INTO knowledge.deleted_channel (channel_id)
+VALUES ($1)
+ON CONFLICT (channel_id) DO NOTHING;
 
 -- name: GetMessage :one
 SELECT * FROM knowledge.message WHERE message_id = $1;
@@ -116,14 +129,23 @@ DELETE FROM knowledge.ask WHERE asker_id = $1 AND asked_at = $2;
 DELETE FROM knowledge.message
 WHERE author_id = @author_id AND created_at <= @through::timestamptz;
 
--- The member lock and the message lock are held until the transaction ends.
--- Storing a message takes both, a removal takes the one for what it removes,
--- so a removal cannot land between the checks below and the insert.
+-- These locks are held until the transaction ends. Storing a message takes
+-- the ones for its author, itself, its channel and its thread; a removal takes
+-- the one for what it removes, so it cannot land between the checks below and
+-- the insert.
 -- name: LockMember :exec
 SELECT pg_advisory_xact_lock(hashtextextended('knowledge.member', sqlc.arg(author_id)::bigint));
 
 -- name: LockMessage :exec
 SELECT pg_advisory_xact_lock(hashtextextended('knowledge.message', sqlc.arg(message_id)::bigint));
+
+-- name: LockChannel :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.channel', sqlc.arg(channel_id)::bigint));
+
+-- Shared, so that storing messages in the same channel does not wait on each
+-- other, only on the deletion of the channel.
+-- name: LockChannelShared :exec
+SELECT pg_advisory_xact_lock_shared(hashtextextended('knowledge.channel', sqlc.arg(channel_id)::bigint));
 
 -- Why a message must not be stored, if it must not.
 -- name: RemovalsCovering :one
@@ -131,7 +153,9 @@ SELECT
     EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = @author_id) AS opted_out,
     EXISTS (SELECT 1 FROM knowledge.member_purge p
             WHERE p.author_id = @author_id AND p.purged_through >= @created_at::timestamptz) AS purged,
-    EXISTS (SELECT 1 FROM knowledge.withheld_message d WHERE d.message_id = @message_id) AS withheld;
+    EXISTS (SELECT 1 FROM knowledge.withheld_message d WHERE d.message_id = @message_id) AS withheld,
+    EXISTS (SELECT 1 FROM knowledge.deleted_channel c
+            WHERE c.channel_id = ANY(@channel_ids::bigint[])) AS channel_deleted;
 
 -- name: RememberWithheldMessage :exec
 INSERT INTO knowledge.withheld_message (message_id)
@@ -146,7 +170,7 @@ SET purged_through = GREATEST(knowledge.member_purge.purged_through, EXCLUDED.pu
     keep = knowledge.member_purge.keep OR EXCLUDED.keep,
     recorded_at = now();
 
--- True when the member left or opted out at or after the given time.
+-- True when the member left, opted out or was purged at or after the given time.
 -- name: PurgedSince :one
 SELECT EXISTS (SELECT 1 FROM knowledge.member_purge
                WHERE author_id = @author_id AND purged_through >= @since::timestamptz);

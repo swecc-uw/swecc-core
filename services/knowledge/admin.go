@@ -25,8 +25,12 @@ const adminUsage = `usage: knowledge admin <command>
        [--channel ID] [--author ID] [--limit N]
   show MESSAGE_ID               one stored message in full
   delete MESSAGE_ID             remove one stored message
-  purge-author AUTHOR_ID --yes  remove every stored message by one author
-  opt-outs                      members who opted out, most recent first`
+  purge-author AUTHOR_ID --yes  remove every stored message by one author, and
+                                turn away for a week any posted until now
+  opt-outs                      members who opted out, most recent first
+  channel-deleted CHANNEL_ID --yes
+                                treat a channel or thread as deleted on Discord:
+                                remove its messages and never store more from it`
 
 // RunAdmin runs one admin command and returns what to print.
 func RunAdmin(ctx context.Context, store MessageStore, arguments []string) (string, error) {
@@ -94,7 +98,17 @@ func RunAdmin(ctx context.Context, store MessageStore, arguments []string) (stri
 		if !*confirmed {
 			return "nothing removed: pass --yes to confirm", nil
 		}
-		removed, err := store.DeleteByAuthor(ctx, db.AuthorID(authorID))
+		removed, err := store.PurgeAuthor(ctx, db.AuthorID(authorID), time.Now())
+		return fmt.Sprintf("deleted %d messages", removed), err
+	case "channel-deleted":
+		channelID, err := id()
+		if err != nil {
+			return "", err
+		}
+		if !*confirmed {
+			return "nothing removed: pass --yes to confirm", nil
+		}
+		removed, err := store.DeleteChannel(ctx, db.ChannelID(channelID))
 		return fmt.Sprintf("deleted %d messages", removed), err
 	case "opt-outs":
 		optOuts, err := store.OptOuts(ctx)
