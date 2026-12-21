@@ -240,10 +240,20 @@ func TestReferenceModelFollowsTheSpec(t *testing.T) {
 // the message must not be left behind; spec/Capture.tla proves this for the
 // protocol.
 func TestAMessageRacingItsRemovalIsNeverLeftStored(t *testing.T) {
-	removals := map[string]func(MessageCreated) Event{
-		"opt-out": func(m MessageCreated) Event { return MemberOptedOut{m.AuthorID, m.CreatedAt.Add(time.Minute)} },
-		"leave":   func(m MessageCreated) Event { return MemberLeft{m.AuthorID, m.CreatedAt.Add(time.Minute)} },
-		"delete":  func(m MessageCreated) Event { return MessageDeleted{m.MessageID, m.ChannelID} },
+	event := func(removal func(MessageCreated) Event) func(context.Context, CaptureService, MessageCreated) error {
+		return func(ctx context.Context, capture CaptureService, m MessageCreated) error {
+			_, err := capture.Handle(ctx, removal(m))
+			return err
+		}
+	}
+	removals := map[string]func(context.Context, CaptureService, MessageCreated) error{
+		"opt-out": event(func(m MessageCreated) Event { return MemberOptedOut{m.AuthorID, m.CreatedAt.Add(time.Minute)} }),
+		"leave":   event(func(m MessageCreated) Event { return MemberLeft{m.AuthorID, m.CreatedAt.Add(time.Minute)} }),
+		"delete":  event(func(m MessageCreated) Event { return MessageDeleted{m.MessageID, m.ChannelID} }),
+		"admin purge": func(ctx context.Context, capture CaptureService, m MessageCreated) error {
+			_, err := capture.Store.PurgeAuthor(ctx, m.AuthorID, m.CreatedAt.Add(time.Minute))
+			return err
+		},
 	}
 	for name, removal := range removals {
 		t.Run(name, func(t *testing.T) {
@@ -256,7 +266,7 @@ func TestAMessageRacingItsRemovalIsNeverLeftStored(t *testing.T) {
 				var failures [2]error
 				var both sync.WaitGroup
 				both.Go(func() { _, failures[0] = capture.Handle(ctx, message) })
-				both.Go(func() { _, failures[1] = capture.Handle(ctx, removal(message)) })
+				both.Go(func() { failures[1] = removal(ctx, capture, message) })
 				both.Wait()
 				if err := errors.Join(failures[:]...); err != nil {
 					t.Fatal(err)

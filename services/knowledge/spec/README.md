@@ -11,12 +11,12 @@ three properties:
   message of a member it has recorded as opted out.
 - **RemovalsAlwaysWin**: once every event is applied and acknowledged,
   nothing is stored that should not be: no deleted message, and nothing a
-  member posted before leaving or opting out. Holds for any number of
-  consumers.
+  member posted before leaving, opting out or being purged by an admin.
+  Holds for any number of consumers.
 - **MatchesPublishOrder**: once every event is applied and acknowledged, the
   database is exactly what applying the events once each, in the order the
   bot published them, would give. Crashes and redeliveries make no
-  difference. Holds for one consumer.
+  difference. Holds for one consumer when no admin purges the member.
 
 Run it with `make verify-spec` (needs Java 11 or newer; the first run
 downloads the pinned TLA+ tools into `spec/.tools/`). CI runs it on every
@@ -28,6 +28,7 @@ pull request.
 |---|---|
 | `OneConsumer.cfg`: one consumer, two messages, five events | All three properties hold in all 58,191 reachable states. |
 | `TwoConsumers.cfg`: two consumers, two messages, five events | The first two properties hold in all 898,500 reachable states. |
+| `AdminPurge.cfg`: two consumers, two messages, four events, one admin purge | The first two properties hold in all 442,826 reachable states. |
 | `TwoConsumersInOrder.cfg`: two consumers, two messages, three events | `MatchesPublishOrder` fails. |
 
 Two consumers receive events in order but can finish them out of order, so
@@ -35,7 +36,7 @@ the service does not rely on order to keep removed content out. Two things
 make removals win whatever the order:
 
 - **Locks.** Storing a message takes a lock on its author and on the
-  message; a delete, opt-out or leave takes the lock for what it removes
+  message; a delete, opt-out, leave or admin purge takes the lock for what it removes
   (`LockMember` and `LockMessage` in `queries.sql`). A removal therefore
   cannot land between "is this allowed?" and the insert.
 - **Memory.** The database remembers for a week which messages were deleted
@@ -53,6 +54,13 @@ The model found each of these the hard way. Earlier versions failed with:
 
 `TestAMessageRacingItsRemovalIsNeverLeftStored` reproduces the first two in
 the real code when the locks are taken out.
+
+`purge-author` does not travel through the queue: it changes the database
+while events published before it may still be waiting. It takes the same lock
+and leaves the same record as a leave, so those events cannot bring the
+messages back. An opt-in that is still waiting at that moment is ignored as
+out of date, which is why `MatchesPublishOrder` is not claimed with admin
+purges.
 
 What two consumers still cannot promise is the exact outcome of publish
 order. The shortest trace TLC finds: a member opts out and later opts back

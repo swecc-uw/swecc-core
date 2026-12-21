@@ -13,7 +13,8 @@
 (* always ends up as publish order says.  With two, events can be applied  *)
 (* out of order, but a removal (delete, opt-out, leave) still always wins: *)
 (* the database remembers removals and turns away a message that arrives   *)
-(* after its own.                                                          *)
+(* after its own.  The same holds for an admin purge, which skips the      *)
+(* queue.                                                                  *)
 (*                                                                         *)
 (* Left out on purpose: edits (guarded by timestamps, covered by tests),   *)
 (* the capture policy (a pure function of the event) and the opt-in wait   *)
@@ -25,7 +26,8 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS
     Consumers,   \* the service's replicas, e.g. {"c1"}
     MessageIds,  \* messages the member may post, e.g. 1..2
-    MaxEvents    \* how many events the bot publishes in one run
+    MaxEvents,   \* how many events the bot publishes in one run
+    MaxPurges    \* how many times an admin runs purge-author
 
 VARIABLES
     queue,      \* RabbitMQ: events waiting, oldest first
@@ -38,10 +40,11 @@ VARIABLES
     postedAt,   \* when each message was posted (created_at), 0 if not yet
     count,      \* bot: events published so far, which also serves as the clock
     wantStored, \* what `stored` should be once everything is applied
-    wantOut     \* what `optedOut` should be once everything is applied
+    wantOut,    \* what `optedOut` should be once everything is applied
+    purges      \* admin: purge-author runs so far
 
 database == <<stored, optedOut, deleted, purged>>
-bot == <<postedAt, count, wantStored, wantOut>>
+bot == <<postedAt, count, wantStored, wantOut, purges>>
 vars == <<queue, inflight, phase, database, bot>>
 
 \* `at` is the time the bot stamps on the event.
@@ -63,6 +66,7 @@ TypeOK ==
     /\ count \in Times
     /\ wantStored \subseteq MessageIds
     /\ wantOut \in BOOLEAN
+    /\ purges \in 0..MaxPurges
 
 Init ==
     /\ queue = <<>>
@@ -76,6 +80,7 @@ Init ==
     /\ count = 0
     /\ wantStored = {}
     /\ wantOut = FALSE
+    /\ purges = 0
 
 Max(a, b) == IF a > b THEN a ELSE b
 
@@ -87,7 +92,7 @@ Publish(type, id) ==
     /\ count < MaxEvents
     /\ count' = count + 1
     /\ queue' = Append(queue, Event(type, id, count + 1))
-    /\ UNCHANGED <<inflight, phase, database>>
+    /\ UNCHANGED <<inflight, phase, database, purges>>
 
 PostMessage(m) ==
     /\ postedAt[m] = 0
@@ -118,6 +123,20 @@ Leave ==
     /\ Publish("leave", 0)
     /\ wantStored' = {}
     /\ UNCHANGED <<postedAt, wantOut>>
+
+(***************************************************************************)
+(* An admin runs purge-author (PurgeAuthor in store.go).  It works on the  *)
+(* database directly, not through the queue: one transaction under the     *)
+(* member lock removes the member's messages and remembers the time.       *)
+(* Events published before it may still be waiting.                        *)
+(***************************************************************************)
+AdminPurge ==
+    /\ purges < MaxPurges
+    /\ purges' = purges + 1
+    /\ stored' = {}
+    /\ purged' = Max(purged, count)
+    /\ wantStored' = {}
+    /\ UNCHANGED <<queue, inflight, phase, optedOut, deleted, postedAt, count, wantOut>>
 
 (***************************************************************************)
 (* A consumer.  Each action is one database transaction or one AMQP        *)
@@ -198,6 +217,7 @@ Next ==
     \/ OptOut
     \/ OptIn
     \/ Leave
+    \/ AdminPurge
     \/ \E c \in Consumers :
         \/ Receive(c) \/ InsertUnlessRemoved(c)
         \/ ApplyDelete(c) \/ ApplyOptOut(c) \/ ApplyOptIn(c) \/ ApplyLeave(c)
@@ -217,12 +237,14 @@ Settled == queue = <<>> /\ \A c \in Consumers : phase[c] = "idle"
 
 \* Once every published event has been applied and acknowledged, nothing is
 \* stored that publish order would not have stored: no deleted message, and
-\* nothing from before the member left or opted out.  Holds for any number
-\* of consumers.
+\* nothing from before the member left, opted out or was purged by an admin.
+\* Holds for any number of consumers.
 RemovalsAlwaysWin == Settled => stored \subseteq wantStored
 
 \* Once settled, the database is exactly what applying the events in
 \* publish order would give.  Failures and redeliveries make no difference.
-\* Holds for one consumer only.
+\* Holds for one consumer only, and without admin purges: an opt-in still
+\* waiting when an admin purges the member is ignored as out of date, so they
+\* stay opted out.
 MatchesPublishOrder == Settled => (stored = wantStored /\ optedOut = wantOut)
 =============================================================================
