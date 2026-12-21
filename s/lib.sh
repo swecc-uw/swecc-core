@@ -354,6 +354,10 @@ get_resource_limits() {
     scheduler)
       echo "CPU_LIMIT=0.01 MEMORY_LIMIT=64M CPU_RESERVE=0.01 MEMORY_RESERVE=32M"
       ;;
+    knowledge)
+      # A static Go binary: about 2 MB idle, under 10 MB under load.
+      echo "CPU_LIMIT=0.3 MEMORY_LIMIT=64M CPU_RESERVE=0.05 MEMORY_RESERVE=16M"
+      ;;
     *)
       echo "CPU_LIMIT=0.3 MEMORY_LIMIT=256M CPU_RESERVE=0.1 MEMORY_RESERVE=128M"
       ;;

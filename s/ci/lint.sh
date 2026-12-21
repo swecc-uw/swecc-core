@@ -75,25 +75,17 @@ lint_python_service() {
   return $exit_code
 }
 
-lint_uv_service() {
+lint_go_service() {
   local svc="$1"
 
-  log INFO "Linting uv service: $svc"
-  require_cmd uv
+  log INFO "Linting Go service: $svc"
+  require_cmd go
   cd "$(service_dir "$svc")" || die "Cannot cd to $(service_dir "$svc")"
-  uv sync --quiet || return 1
 
-  local exit_code=0
   if [[ "$FIX" == "true" ]]; then
-    uv run ruff check --fix . || exit_code=$?
-    uv run ruff format . || exit_code=$?
-  else
-    uv run ruff check . || exit_code=$?
-    uv run ruff format --check . || exit_code=$?
+    make format || return 1
   fi
-  uv run ty check || exit_code=$?
-
-  return $exit_code
+  make lint
 }
 
 lint_service() {
@@ -103,8 +95,8 @@ lint_service() {
 
   [[ -d "$svc_dir" ]] || die "Service directory not found: $svc_dir"
 
-  if [[ -f "$svc_dir/uv.lock" ]]; then
-    lint_uv_service "$svc"
+  if [[ -f "$svc_dir/go.mod" ]]; then
+    lint_go_service "$svc"
   elif [[ -f "$svc_dir/requirements.txt" ]] || [[ -f "$svc_dir/requirements-server.txt" ]]; then
     lint_python_service "$svc"
   else

@@ -1,0 +1,34 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: queries.sql
+    gen:
+      go:
+        package: db
+        out: db
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        overrides:
+          - db_type: timestamptz
+            go_type: time.Time
+          - db_type: timestamptz
+            nullable: true
+            go_type:
+              import: time
+              type: Time
+              pointer: true
+          # Discord IDs get their own Go types (db/ids.go), so a message ID
+          # cannot be passed where an author ID is expected.
+          - column: knowledge.message.message_id
+            go_type: {type: MessageID}
+          - column: knowledge.message.reply_to_id
+            go_type: {type: MessageID, pointer: true}
+          - column: knowledge.message.channel_id
+            go_type: {type: ChannelID}
+          - column: knowledge.message.parent_channel_id
+            go_type: {type: ChannelID, pointer: true}
+          - column: knowledge.message.author_id
+            go_type: {type: AuthorID}
+          - column: knowledge.opt_out.author_id
+            go_type: {type: AuthorID}

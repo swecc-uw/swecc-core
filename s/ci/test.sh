@@ -65,15 +65,14 @@ test_python_service() {
   fi
 }
 
-test_uv_service() {
+test_go_service() {
   local svc="$1"
 
-  log INFO "Testing uv service: $svc"
-  require_cmd uv
+  log INFO "Testing Go service: $svc"
+  require_cmd go
   cd "$(service_dir "$svc")" || die "Cannot cd to $(service_dir "$svc")"
-  uv sync --quiet || return 1
 
-  uv run pytest
+  go test ./...
 }
 
 test_service() {
@@ -83,8 +82,8 @@ test_service() {
 
   [[ -d "$svc_dir" ]] || die "Service directory not found: $svc_dir"
 
-  if [[ -f "$svc_dir/uv.lock" ]]; then
-    test_uv_service "$svc"
+  if [[ -f "$svc_dir/go.mod" ]]; then
+    test_go_service "$svc"
   elif [[ -f "$svc_dir/requirements.txt" ]] || [[ -f "$svc_dir/requirements-server.txt" ]]; then
     test_python_service "$svc"
   else

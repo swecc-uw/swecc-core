@@ -1,24 +1,22 @@
-FROM python:3.12-slim
+FROM golang:1.26-alpine AS build
 
-WORKDIR /app
+WORKDIR /src
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    UV_PROJECT_ENVIRONMENT=/opt/venv \
-    PATH="/opt/venv/bin:$PATH"
+COPY go.mod go.sum ./
+RUN go mod download
 
-RUN pip install --no-cache-dir uv
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /knowledge .
 
-COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+# The binary is static and carries its migrations, so the image holds nothing else.
+FROM scratch
 
-COPY alembic.ini ./
-COPY migrations ./migrations
-COPY app ./app
+COPY --from=build /knowledge /knowledge
 
+USER 65534:65534
 EXPOSE 8012
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8012/health', timeout=4)"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/knowledge", "health"]
 
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:build --factory --host 0.0.0.0 --port 8012"]
+ENTRYPOINT ["/knowledge"]
