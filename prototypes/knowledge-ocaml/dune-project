@@ -1,0 +1,23 @@
+(lang dune 3.17)
+
+(name knowledge)
+
+(generate_opam_files true)
+
+(package
+ (name knowledge)
+ (synopsis "Prototype of services/knowledge in OCaml")
+ (depends
+  (ocaml
+   (>= 5.3))
+  amqp-client-lwt
+  caqti
+  caqti-driver-postgresql
+  caqti-lwt
+  cohttp-lwt-unix
+  logs
+  lwt
+  ptime
+  uri
+  yojson
+  (alcotest :with-test)))

@@ -1,0 +1,129 @@
+opam-version: "2.0"
+name: "knowledge"
+version: "dev"
+synopsis: "Prototype of services/knowledge in OCaml"
+depends: [
+  "alcotest" {= "1.10.2" & with-test}
+  "amqp-client" {= "2.3.0"}
+  "amqp-client-lwt" {= "2.3.0"}
+  "angstrom" {= "0.16.1"}
+  "asn1-combinators" {= "0.4.1"}
+  "astring" {= "0.8.5"}
+  "base" {= "v0.17.3"}
+  "base-bigarray" {= "base"}
+  "base-bytes" {= "base"}
+  "base-domains" {= "base"}
+  "base-effects" {= "base"}
+  "base-nnp" {= "base"}
+  "base-threads" {= "base"}
+  "base-unix" {= "base"}
+  "base64" {= "3.5.2"}
+  "bigstringaf" {= "0.10.0"}
+  "bos" {= "0.3.0"}
+  "ca-certs" {= "1.0.3"}
+  "caqti" {= "3.1.0"}
+  "caqti-driver-postgresql" {= "3.1.0"}
+  "caqti-lwt" {= "3.1.0"}
+  "cmdliner" {= "2.1.2"}
+  "cohttp" {= "6.3.0"}
+  "cohttp-lwt" {= "6.3.0"}
+  "cohttp-lwt-unix" {= "6.3.0"}
+  "conduit" {= "8.0.0"}
+  "conduit-lwt" {= "8.0.0"}
+  "conduit-lwt-unix" {= "8.0.0"}
+  "conf-gmp" {= "5"}
+  "conf-gmp-powm-sec" {= "4"}
+  "conf-pkg-config" {= "5"}
+  "conf-postgresql" {= "2"}
+  "cppo" {= "1.8.0"}
+  "csexp" {= "1.5.2"}
+  "cstruct" {= "6.3.0"}
+  "digestif" {= "1.4.2"}
+  "domain-name" {= "0.5.0"}
+  "dune" {= "3.25.0"}
+  "dune-compiledb" {= "0.6.0"}
+  "dune-configurator" {= "3.25.0"}
+  "dune-private-libs" {= "3.25.0"}
+  "dune-site" {= "3.25.0"}
+  "duration" {= "0.3.1"}
+  "dyn" {= "3.25.0"}
+  "eqaf" {= "0.10"}
+  "ezjsonm" {= "1.3.0"}
+  "ezxmlm" {= "1.1.0"}
+  "fmt" {= "0.11.0"}
+  "fpath" {= "0.7.3"}
+  "fs-io" {= "3.25.0"}
+  "gmap" {= "0.3.0"}
+  "hex" {= "1.5.0"}
+  "http" {= "6.3.0"}
+  "ipaddr" {= "5.6.2"}
+  "ipaddr-sexp" {= "5.6.2"}
+  "jsonm" {= "1.0.2"}
+  "kdf" {= "1.1.2"}
+  "logs" {= "0.10.0"}
+  "lru" {= "0.3.1"}
+  "lwt" {= "6.1.4"}
+  "lwt-dllist" {= "1.1.0"}
+  "lwt_log" {= "1.1.3"}
+  "macaddr" {= "5.6.2"}
+  "magic-mime" {= "1.3.1"}
+  "mirage-crypto" {= "2.4.1"}
+  "mirage-crypto-ec" {= "2.4.1"}
+  "mirage-crypto-pk" {= "2.4.1"}
+  "mirage-crypto-rng" {= "2.4.1"}
+  "mtime" {= "2.2.0"}
+  "num" {= "1.6"}
+  "ocaml" {= "5.4.0"}
+  "ocaml-base-compiler" {= "5.4.0"}
+  "ocaml-compiler" {= "5.4.0"}
+  "ocaml-compiler-libs" {= "v0.17.0"}
+  "ocaml-config" {= "3"}
+  "ocaml-options-vanilla" {= "1"}
+  "ocaml-syntax-shims" {= "1.0.0"}
+  "ocaml_intrinsics_kernel" {= "v0.17.3"}
+  "ocamlbuild" {= "0.16.1"}
+  "ocamlfind" {= "1.9.8"}
+  "ocplib-endian" {= "1.2"}
+  "ohex" {= "0.2.0"}
+  "ordering" {= "3.25.0"}
+  "parsexp" {= "v0.17.0"}
+  "postgresql" {= "5.4.0"}
+  "pp" {= "2.0.0"}
+  "ppx_derivers" {= "1.2.1"}
+  "ppx_devtools-optcomp" {= "0.1"}
+  "ppx_sexp_conv" {= "v0.17.1"}
+  "ppxlib" {= "0.39.0"}
+  "ppxlib_jane" {= "v0.17.4"}
+  "psq" {= "0.2.1"}
+  "ptime" {= "1.2.0"}
+  "re" {= "1.14.0"}
+  "rresult" {= "0.7.0"}
+  "seq" {= "base"}
+  "sexplib" {= "v0.17.0"}
+  "sexplib0" {= "v0.17.0"}
+  "stdune" {= "3.25.0"}
+  "stringext" {= "1.6.0"}
+  "top-closure" {= "3.25.0"}
+  "topkg" {= "1.1.1"}
+  "uri" {= "4.4.0"}
+  "uri-sexp" {= "4.4.0"}
+  "uutf" {= "1.0.4"}
+  "x509" {= "1.2.1"}
+  "xmlm" {= "1.4.0"}
+  "yojson" {= "3.0.0"}
+  "zarith" {= "1.14"}
+]
+build: [
+  ["dune" "subst"] {dev}
+  [
+    "dune"
+    "build"
+    "-p"
+    name
+    "-j"
+    jobs
+    "@install"
+    "@runtest" {with-test}
+    "@doc" {with-doc}
+  ]
+]

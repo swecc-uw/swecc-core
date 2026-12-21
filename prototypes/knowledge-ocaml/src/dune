@@ -1,0 +1,13 @@
+(library
+ (name knowledge)
+ (libraries
+  amqp-client-lwt
+  caqti
+  caqti-lwt
+  caqti-lwt.unix
+  logs
+  lwt
+  lwt.unix
+  ptime
+  uri
+  yojson))

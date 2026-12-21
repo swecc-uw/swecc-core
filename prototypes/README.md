@@ -1,6 +1,6 @@
 # Knowledge service prototypes
 
-An experiment, not deployed code: `services/knowledge` rewritten in Go and in Rust to see what
+An experiment, not deployed code: `services/knowledge` rewritten in six languages to see what
 the Python service costs in memory, CPU and image size. Nothing here is built by CI or wired
 into `s/lib.sh`, compose or the deploy workflows.
 
@@ -8,9 +8,13 @@ into `s/lib.sh`, compose or the deploy workflows.
 |---|---|
 | `knowledge-go` | Go 1.25, `pgx` and `amqp091-go`, standard library HTTP. `go test ./...` |
 | `knowledge-rust` | Rust 2024, `tokio`, `sqlx`, `lapin`, `axum`. `cargo test` |
+| `knowledge-cpp` | C++23, `libpq`, `rabbitmq-c`, `nlohmann/json`, hand-written health endpoint. `ctest` |
+| `knowledge-csharp` | .NET 10 Native AOT, `Npgsql`, `RabbitMQ.Client`, `HttpListener`. `dotnet test` |
+| `knowledge-ocaml` | OCaml 5.4, `lwt`, `caqti`, `amqp-client`, `cohttp`. `dune test` |
+| `knowledge-java` | Java 25 on a jlink-trimmed JVM, `amqp-client`, pgjdbc, Jackson. `mvn test` |
 | `knowledge-bench` | `bench.py`: runs an image, checks its behaviour, then measures it |
 
-Both prototypes cover everything the running service does: the six event types, the capture
+All six prototypes cover everything the running service does: the six event types, the capture
 policy, opt-out and opt-in, purge on leave, the same SQL, the same environment variables and
 the same `/health` reply. They do not cover the Alembic migrations or the `app.admin` CLI,
 which stay with the Python service, and they have unit tests for parsing and policy only.
@@ -20,20 +24,20 @@ which stay with the Python service, and they have unit tests for parsing and pol
 Median of three rounds on a 4-core sandbox, each container limited to 256 MB, Postgres 13 and
 RabbitMQ 3 on the same machine. The load is a burst of 21,500 events (creates, edits, deletes).
 
-| | Python | Go | Rust |
-|---|---|---|---|
-| Memory, idle (resident) | 60.7 MB | 2.2 MB | 0.8 MB |
-| Memory, after the burst | 60.8 MB | 6.7 MB | 0.9 MB |
-| Memory, peak charged to the limit | 64 to 109 MB | 8.6 MB | 4.7 MB |
-| Image size | 307 MB | 14.9 MB | 7.2 MB |
-| Startup until `/health` is ready | 3.5 s | 0.12 s | 0.11 s |
-| Events per second | 500 | 1,916 | 1,766 |
-| CPU per event | 1.63 ms | 0.25 ms | 0.25 ms |
-| CPU while idle, per minute | 85 ms | 8 ms | under 1 ms |
-| `docker stop` | 10.1 s | 0.08 s | 0.07 s |
-| Clean image build | about 15 s | about 25 s | about 115 s |
-| Lines of service code | 607 | 620 | 568 |
-| Packages in the lock file | 41 | 15 | 261 |
+| | Python | Go | Rust | C++ | C# AOT | OCaml | Java |
+|---|---|---|---|---|---|---|---|
+| Memory, idle (resident, MB) | 60.7 | 2.2 | 0.8 | 0.9 | 3.5 | 5.0 | 39.0 |
+| Memory, after the burst (MB) | 60.8 | 6.7 | 0.9 | 0.9 | 23.5 | 7.7 | 55.6 |
+| Memory, peak charged to the limit (MB) | 64 to 109 | 8.6 | 4.7 | 7.1 | 33.7 | 11.1 | 73 to 119 |
+| Image size (MB) | 307 | 14.9 | 7.2 | 18.2 | 27.8 | 23.5 | 144.5 |
+| Startup until `/health` is ready (s) | 3.5 | 0.12 | 0.11 | 0.13 | 0.13 | 0.13 | 0.32 |
+| Events per second | 500 | 1,916 | 1,766 | 2,419 | 1,555 | 2,205 | 2,264 |
+| CPU per event (ms) | 1.63 | 0.25 | 0.25 | 0.08 | 0.45 | 0.13 | 0.26 |
+| CPU while idle (ms per minute) | 85 | 8 | under 1 | 8 | 3 | under 1 | 26 |
+| `docker stop` (s) | 10.1 | 0.08 | 0.07 | 1.05 | 0.08 | 0.09 | 0.09 |
+| Clean image build (s, rough) | 15 | 25 | 115 | 16 | 38 | 180 | 64 |
+| Lines of service code | 607 | 620 | 568 | 1,014 | 703 | 668 | 956 |
+| Packages in the lock file | 41 | 15 | 261 | 3 system libraries | 9 | 109 | 19 |
 
 Notes on reading these:
 
@@ -45,8 +49,15 @@ Notes on reading these:
   a minute, so none of the three is anywhere near its limit.
 - Python takes 10 s to stop because the image starts uvicorn through `sh -c`, which does not
   pass SIGTERM on, so Docker waits out its grace period and kills it.
-- All three reconnect after a RabbitMQ restart. Python gets that from `aio-pika`; the
-  prototypes each carry a small reconnect loop.
+- Python, Go and Rust were seen to reconnect after a RabbitMQ restart. Python gets that from
+  `aio-pika`; every prototype carries its own reconnect loop. The restart was not tried on the
+  C++, C#, OCaml and Java prototypes.
+- Python, Go and Rust were measured in one session and the other four in a second one, each
+  on an otherwise idle machine. Build times were taken while other builds were running.
+- C++ takes a second to stop because its loops poll a stop flag once a second.
+- The OCaml AMQP client has had no release for years and needed workarounds to survive a
+  dropped connection. Zig was started and dropped: it has no maintained Postgres or AMQP
+  client, so everything went through translated C headers.
 
 ## Running it
 
@@ -55,8 +66,11 @@ docker compose up -d db rabbitmq
 (cd services/knowledge && DB_HOST=localhost make migrate)
 docker build -t knowledge-python services/knowledge
 docker build -t knowledge-go prototypes/knowledge-go
-docker build -t knowledge-rust prototypes/knowledge-rust
-uv run prototypes/knowledge-bench/bench.py knowledge-python knowledge-go knowledge-rust
+for name in go rust cpp csharp ocaml java; do
+  docker build -t knowledge-$name prototypes/knowledge-$name
+done
+uv run prototypes/knowledge-bench/bench.py knowledge-python knowledge-go knowledge-rust \
+  knowledge-cpp knowledge-csharp knowledge-ocaml knowledge-java
 ```
 
 The benchmark reads cgroup v1 files under `/sys/fs/cgroup`, so it needs a Linux host with the

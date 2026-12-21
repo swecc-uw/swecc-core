@@ -1,0 +1,13 @@
+(executable
+ (name main)
+ (public_name knowledge)
+ (libraries
+  knowledge
+  caqti-driver-postgresql
+  cohttp
+  cohttp-lwt-unix
+  logs
+  logs.fmt
+  lwt
+  lwt.unix
+  yojson))
