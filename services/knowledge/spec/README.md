@@ -26,18 +26,20 @@ pull request.
 
 | Run | Result |
 |---|---|
-| `OneConsumer.cfg`: one consumer, two messages, five events | All three properties hold in all 58,191 reachable states. |
-| `TwoConsumers.cfg`: two consumers, two messages, five events | The first two properties hold in all 898,500 reachable states. |
-| `AdminPurge.cfg`: two consumers, two messages, four events, one admin purge | The first two properties hold in all 442,826 reachable states. |
+| `OneConsumer.cfg`: one consumer, two messages, five events | All three properties hold in all 92,222 reachable states. |
+| `TwoConsumers.cfg`: two consumers, two messages, five events | The first two properties hold in all 1,444,812 reachable states. |
+| `AdminPurge.cfg`: two consumers, two messages, four events, one admin purge | The first two properties hold in all 695,436 reachable states. |
 | `TwoConsumersInOrder.cfg`: two consumers, two messages, three events | `MatchesPublishOrder` fails. |
 
 Two consumers receive events in order but can finish them out of order, so
 the service does not rely on order to keep removed content out. Two things
 make removals win whatever the order:
 
-- **Locks.** Storing a message takes a lock on its author and on the
-  message; a delete, opt-out, leave or admin purge takes the lock for what it removes
-  (`LockMember` and `LockMessage` in `queries.sql`). A removal therefore
+- **Locks.** Storing a message takes a lock on its author, on the message
+  and on its channel and thread; a delete, opt-out, leave, channel delete or
+  admin purge takes the lock for what it removes (`LockMember`, `LockMessage`
+  and `LockChannel` in `queries.sql`). The channel lock is shared between
+  messages, so a busy channel does not slow itself down. A removal therefore
   cannot land between "is this allowed?" and the insert.
 - **Memory.** The database remembers for a week which messages were deleted
   (`knowledge.withheld_message`) and up to what time each member's posts

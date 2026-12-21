@@ -4,6 +4,7 @@ import logging
 import mq
 from mq.events import (
     AttendanceEvent,
+    ChannelDeleteEvent,
     ChannelSnapshot,
     CohortStatsUpdate,
     KnowledgePreferenceEvent,
@@ -39,6 +40,13 @@ async def publish_message_edit_event(event: MessageEditEvent):
 @mq.producer(routing_key="discord.message.delete", confirm=True, retry=True, queue=KNOWLEDGE_QUEUE)
 async def publish_message_delete_event(event: MessageDeleteEvent):
     logging.info(f"publishing delete event for message {event.message_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.channel.delete", confirm=True, retry=True, queue=KNOWLEDGE_QUEUE)
+async def publish_channel_delete_event(event: ChannelDeleteEvent):
+    logging.info(f"publishing delete event for channel {event.channel_id}")
 
     return json.dumps(event.__dict__)
 

@@ -1,6 +1,6 @@
 # swecc-knowledge
 
-Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit, delete, opt-out and leave events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
+Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit, delete, channel delete, opt-out and leave events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
 
 A message is stored when all of these hold:
 
@@ -25,9 +25,17 @@ When a member leaves the server, or is kicked or banned, their stored messages a
 
 The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOLDOWN_SECONDS` (default 600), and only for verified members in the server. That cooldown is held in the bot's memory and resets when the bot restarts; the opt-in wait is enforced here from the stored opt-out time.
 
-The requests travel through the same queue as messages, and a removal always wins: a message is never stored after its own delete, after its author's opt-out or leave, after an admin purged its author, or with the text from before an edit, even when events are redelivered or two copies of the service overlap and apply them out of order. For that the service remembers for a week which messages were deleted or edited before they arrived (`knowledge.withheld_message`, IDs only) and up to what time each member's posts were purged (`knowledge.member_purge`). With two copies it may skip a message it could have stored, never the reverse, so one copy is still the normal deployment. [`spec/`](spec/README.md) has a TLA+ model of the protocol that proves this. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
+The requests travel through the same queue as messages, and a removal always wins: a message is never stored after its own delete, after its author's opt-out or leave, after its channel or thread was deleted, after an admin purged its author, or with the text from before an edit, even when events are redelivered or two copies of the service overlap and apply them out of order. For that the service remembers for a week which messages were deleted or edited before they arrived (`knowledge.withheld_message`, IDs only) and up to what time each member's posts were purged (`knowledge.member_purge`). With two copies it may skip a message it could have stored, never the reverse, so one copy is still the normal deployment. [`spec/`](spec/README.md) has a TLA+ model of the protocol that proves this. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
 
 When RabbitMQ is unreachable, the bot keeps deletes and leaves in memory and sends them once it is back; restarting the bot before then loses them. An opt-out or opt-in is not kept: the member is told it was not recorded and can try again. The bot declares this service's queue too, so these events are held even if RabbitMQ restarts or this service has not started yet.
+
+## Deleted channels and threads
+
+Discord documents a single delete event for a deleted channel, thread or forum post, and none for the messages in it. The bot passes that event on, and the service removes every stored message in the channel and in the threads under it. It also records the ID in `knowledge.deleted_channel`, so a message that arrives later, for example from the queue, is not stored.
+
+Deleting a thread that was started from a message leaves that message in place, on Discord and here.
+
+A deletion that happens while the bot is offline is not seen; apply it with `channel-deleted`.
 
 ## Layout
 
@@ -37,8 +45,9 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 |---|---|
 | `main.go` | Command line: `serve` (default), `migrate`, `admin`, `health` |
 | `settings.go` | Environment variables |
-| `events.go` | The six event types and strict parsing of what the bot sends |
+| `events.go` | The event types and strict parsing of what the bot sends |
 | `policy.go` | The rules above |
+| `channels.go` | What happens when a channel or thread is deleted |
 | `capture.go` | What each event does and the outcome that is logged |
 | `consumer.go` | RabbitMQ: one event at a time, reconnects by itself |
 | `store.go` | Transactions around the generated queries |
@@ -104,5 +113,6 @@ There is no admin page for these tables, so the service ships a command line for
 | `make admin a='delete MESSAGE_ID'` | Remove one message, and turn it away if it arrives later |
 | `make admin a='purge-author AUTHOR_ID --yes'` | Remove every message by one author. What they posted until now is also turned away if it arrives later; what they post from now on is captured as usual. If an opt-in of theirs is still waiting in the queue it is ignored, and they have to opt in again. |
 | `make admin a='opt-outs'` | Members who opted out and when, most recent first |
+| `make admin a='channel-deleted CHANNEL_ID --yes'` | Treat a channel or thread as deleted on Discord: remove its messages and never store more from it |
 
 In production, run it inside the container: `docker exec <container> /knowledge admin stats`.

@@ -53,13 +53,14 @@ const (
 	AuthorHasOptedOut
 	PostedBeforeAuthorWasPurged
 	MessageWithheld
+	ChannelIsDeleted
 )
 
 // InsertUnlessRemoved stores the message unless its author has opted out,
-// left, opted out or was purged by an admin after posting it, or the message
-// was deleted or edited before it arrived. The locks
-// keep such a removal from landing between the check and the insert, which
-// would leave the message behind.
+// left, opted out or was purged by an admin after posting it, the message was
+// deleted or edited before it arrived, or its channel or thread was deleted.
+// The locks keep such a removal from landing between the check and the insert,
+// which would leave the message behind.
 func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated) (InsertResult, error) {
 	var result InsertResult
 	err := s.atomically(ctx, func(queries *db.Queries) error {
@@ -69,10 +70,17 @@ func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated)
 		if err := queries.LockMessage(ctx, int64(e.MessageID)); err != nil {
 			return err
 		}
+		channels := channelsHolding(e)
+		for _, channel := range channels {
+			if err := queries.LockChannelShared(ctx, channel); err != nil {
+				return err
+			}
+		}
 		removals, err := queries.RemovalsCovering(ctx, db.RemovalsCoveringParams{
-			AuthorID:  e.AuthorID,
-			CreatedAt: e.CreatedAt,
-			MessageID: e.MessageID,
+			AuthorID:   e.AuthorID,
+			CreatedAt:  e.CreatedAt,
+			MessageID:  e.MessageID,
+			ChannelIds: channels,
 		})
 		switch {
 		case err != nil:
@@ -86,6 +94,9 @@ func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated)
 		case removals.Withheld:
 			result = MessageWithheld
 			return nil
+		case removals.ChannelDeleted:
+			result = ChannelIsDeleted
+			return nil
 		}
 		rows, err := queries.InsertMessage(ctx, insertParams(e))
 		result = AlreadyPresent
@@ -97,7 +108,8 @@ func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated)
 	return result, err
 }
 
-// Insert stores a message without any of those checks.
+// Insert stores a message without those checks, except that a deleted channel
+// still refuses it.
 func (s MessageStore) Insert(ctx context.Context, e MessageCreated) (bool, error) {
 	rows, err := s.queries.InsertMessage(ctx, insertParams(e))
 	return rows == 1, err

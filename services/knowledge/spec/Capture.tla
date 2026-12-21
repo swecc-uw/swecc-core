@@ -11,10 +11,14 @@
 (* The model checker tries every interleaving of these steps and checks    *)
 (* the properties at the end of this file.  With one consumer the database *)
 (* always ends up as publish order says.  With two, events can be applied  *)
-(* out of order, but a removal (delete, opt-out, leave) still always wins: *)
+(* out of order, but a removal (delete, opt-out, leave, channel delete)    *)
+(* still always wins:                                                      *)
 (* the database remembers removals and turns away a message that arrives   *)
 (* after its own.  The same holds for an admin purge, which skips the      *)
 (* queue.                                                                  *)
+(*                                                                         *)
+(* All messages are in one channel, which may be deleted.  Deleting a      *)
+(* thread is the same event with the thread's own ID.                      *)
 (*                                                                         *)
 (* Left out on purpose: edits (guarded by timestamps, covered by tests),   *)
 (* the capture policy (a pure function of the event) and the opt-in wait   *)
@@ -37,21 +41,23 @@ VARIABLES
     optedOut,   \* database: whether knowledge.opt_out has the member
     deleted,    \* database: message ids in knowledge.withheld_message
     purged,     \* database: knowledge.member_purge, nothing posted up to this time may be stored
+    chanGone,   \* database: whether knowledge.deleted_channel has the channel
     postedAt,   \* when each message was posted (created_at), 0 if not yet
     count,      \* bot: events published so far, which also serves as the clock
     wantStored, \* what `stored` should be once everything is applied
     wantOut,    \* what `optedOut` should be once everything is applied
+    closed,     \* bot: whether the channel was deleted, so nothing more is posted
     purges      \* admin: purge-author runs so far
 
-database == <<stored, optedOut, deleted, purged>>
-bot == <<postedAt, count, wantStored, wantOut, purges>>
+database == <<stored, optedOut, deleted, purged, chanGone>>
+bot == <<postedAt, count, wantStored, wantOut, closed, purges>>
 vars == <<queue, inflight, phase, database, bot>>
 
 \* `at` is the time the bot stamps on the event.
 Event(type, id, at) == [type |-> type, id |-> id, at |-> at]
 None == Event("none", 0, 0)
 
-EventTypes == {"message", "delete", "opt_out", "opt_in", "leave"}
+EventTypes == {"message", "delete", "opt_out", "opt_in", "leave", "channel_delete"}
 Times == 0..MaxEvents
 
 TypeOK ==
@@ -66,6 +72,8 @@ TypeOK ==
     /\ count \in Times
     /\ wantStored \subseteq MessageIds
     /\ wantOut \in BOOLEAN
+    /\ chanGone \in BOOLEAN
+    /\ closed \in BOOLEAN
     /\ purges \in 0..MaxPurges
 
 Init ==
@@ -80,6 +88,8 @@ Init ==
     /\ count = 0
     /\ wantStored = {}
     /\ wantOut = FALSE
+    /\ chanGone = FALSE
+    /\ closed = FALSE
     /\ purges = 0
 
 Max(a, b) == IF a > b THEN a ELSE b
@@ -96,31 +106,39 @@ Publish(type, id) ==
 
 PostMessage(m) ==
     /\ postedAt[m] = 0
+    /\ ~closed
     /\ Publish("message", m)
     /\ postedAt' = [postedAt EXCEPT ![m] = count + 1]
     /\ wantStored' = IF wantOut THEN wantStored ELSE wantStored \cup {m}
-    /\ UNCHANGED wantOut
+    /\ UNCHANGED <<wantOut, closed>>
 
 DeleteMessage(m) ==
     /\ postedAt[m] > 0
     /\ Publish("delete", m)
     /\ wantStored' = wantStored \ {m}
-    /\ UNCHANGED <<postedAt, wantOut>>
+    /\ UNCHANGED <<postedAt, wantOut, closed>>
 
 OptOut ==
     /\ Publish("opt_out", 0)
     /\ wantOut' = TRUE
     /\ wantStored' = {}
-    /\ UNCHANGED postedAt
+    /\ UNCHANGED <<postedAt, closed>>
 
 OptIn ==
     /\ Publish("opt_in", 0)
     /\ wantOut' = FALSE
-    /\ UNCHANGED <<postedAt, wantStored>>
+    /\ UNCHANGED <<postedAt, wantStored, closed>>
 
 \* The member leaves the server (and may post again after rejoining).
 Leave ==
     /\ Publish("leave", 0)
+    /\ wantStored' = {}
+    /\ UNCHANGED <<postedAt, wantOut, closed>>
+
+DeleteChannel ==
+    /\ ~closed
+    /\ Publish("channel_delete", 0)
+    /\ closed' = TRUE
     /\ wantStored' = {}
     /\ UNCHANGED <<postedAt, wantOut>>
 
@@ -136,7 +154,7 @@ AdminPurge ==
     /\ stored' = {}
     /\ purged' = Max(purged, count)
     /\ wantStored' = {}
-    /\ UNCHANGED <<queue, inflight, phase, optedOut, deleted, postedAt, count, wantOut>>
+    /\ UNCHANGED <<queue, inflight, phase, optedOut, deleted, chanGone, postedAt, count, wantOut, closed>>
 
 (***************************************************************************)
 (* A consumer.  Each action is one database transaction or one AMQP        *)
@@ -156,21 +174,21 @@ Applying(c, type) ==
     /\ phase' = [phase EXCEPT ![c] = "applied"]
     /\ UNCHANGED <<queue, inflight, bot>>
 
-\* InsertUnlessRemoved in store.go: one transaction under the member and
-\* message locks, which is what makes the checks and the insert one step.
+\* InsertUnlessRemoved in store.go: one transaction under the member,
+\* message and channel locks, which is what makes the checks and the insert one step.
 InsertUnlessRemoved(c) ==
     /\ Applying(c, "message")
-    /\ stored' = IF optedOut \/ inflight[c].id \in deleted \/ inflight[c].at <= purged
+    /\ stored' = IF optedOut \/ chanGone \/ inflight[c].id \in deleted \/ inflight[c].at <= purged
                   THEN stored
                   ELSE stored \cup {inflight[c].id}
-    /\ UNCHANGED <<optedOut, deleted, purged>>
+    /\ UNCHANGED <<optedOut, deleted, purged, chanGone>>
 
 \* Delete: remove the message and remember that it was deleted.
 ApplyDelete(c) ==
     /\ Applying(c, "delete")
     /\ stored' = stored \ {inflight[c].id}
     /\ deleted' = deleted \cup {inflight[c].id}
-    /\ UNCHANGED <<optedOut, purged>>
+    /\ UNCHANGED <<optedOut, purged, chanGone>>
 
 \* OptOut: record it, remove the member's messages, remember the time.
 ApplyOptOut(c) ==
@@ -178,7 +196,7 @@ ApplyOptOut(c) ==
     /\ optedOut' = TRUE
     /\ stored' = {}
     /\ purged' = Max(purged, inflight[c].at)
-    /\ UNCHANGED deleted
+    /\ UNCHANGED <<deleted, chanGone>>
 
 \* OptIn: ignored unless the member is opted out and has not left or opted
 \* out again since it was requested.  Capture resumes from that time, not
@@ -188,14 +206,22 @@ ApplyOptIn(c) ==
     /\ IF optedOut /\ inflight[c].at > purged
        THEN optedOut' = FALSE /\ purged' = inflight[c].at
        ELSE UNCHANGED <<optedOut, purged>>
-    /\ UNCHANGED <<stored, deleted>>
+    /\ UNCHANGED <<stored, deleted, chanGone>>
 
 \* Leave: remove what the member posted until then, remember the time.
 ApplyLeave(c) ==
     /\ Applying(c, "leave")
     /\ stored' = {m \in stored : postedAt[m] > inflight[c].at}
     /\ purged' = Max(purged, inflight[c].at)
-    /\ UNCHANGED <<optedOut, deleted>>
+    /\ UNCHANGED <<optedOut, deleted, chanGone>>
+
+\* DeleteChannel in channels.go: remove the channel's messages and remember
+\* that it is gone.
+ApplyChannelDelete(c) ==
+    /\ Applying(c, "channel_delete")
+    /\ stored' = {}
+    /\ chanGone' = TRUE
+    /\ UNCHANGED <<optedOut, deleted, purged>>
 
 Ack(c) ==
     /\ phase[c] = "applied"
@@ -217,10 +243,12 @@ Next ==
     \/ OptOut
     \/ OptIn
     \/ Leave
+    \/ DeleteChannel
     \/ AdminPurge
     \/ \E c \in Consumers :
         \/ Receive(c) \/ InsertUnlessRemoved(c)
         \/ ApplyDelete(c) \/ ApplyOptOut(c) \/ ApplyOptIn(c) \/ ApplyLeave(c)
+        \/ ApplyChannelDelete(c)
         \/ Ack(c) \/ Fail(c)
 
 Spec == Init /\ [][Next]_vars
@@ -236,8 +264,8 @@ NothingStoredWhileOptedOut == optedOut => stored = {}
 Settled == queue = <<>> /\ \A c \in Consumers : phase[c] = "idle"
 
 \* Once every published event has been applied and acknowledged, nothing is
-\* stored that publish order would not have stored: no deleted message, and
-\* nothing from before the member left, opted out or was purged by an admin.
+\* stored that publish order would not have stored: no deleted message,
+\* nothing from a deleted channel, and nothing from before the member left, opted out or was purged by an admin.
 \* Holds for any number of consumers.
 RemovalsAlwaysWin == Settled => stored \subseteq wantStored
 
