@@ -233,8 +233,8 @@ test_knowledge() {
   log INFO "Testing knowledge service..."
   cd services/knowledge
 
-  if ! command -v uv &>/dev/null; then
-    log ERROR "uv not found. Install it from https://docs.astral.sh/uv/ and retry."
+  if ! command -v go &>/dev/null; then
+    log ERROR "go not found. Install it from https://go.dev/dl/ and retry."
     cd "$SCRIPT_DIR"
     return 1
   fi
@@ -248,12 +248,12 @@ test_knowledge() {
     fi
   done
 
-  local pytest_args=()
+  local go_test_args=()
   if [ "$VERBOSE" = true ]; then
-    pytest_args+=("-v")
+    go_test_args+=("-v")
   fi
 
-  uv sync --quiet && uv run pytest "${pytest_args[@]}"
+  go test "${go_test_args[@]}" ./...
   local exit_code=$?
   cd "$SCRIPT_DIR"
   return $exit_code
