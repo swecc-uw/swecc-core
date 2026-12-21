@@ -43,5 +43,4 @@ type KnowledgeOptOut struct {
 type KnowledgeWithheldMessage struct {
 	MessageID  MessageID
 	RecordedAt time.Time
-	Keep       bool
 }
