@@ -14,7 +14,7 @@ from mq.core import producer as producer_module
 from mq.core.connection_manager import ConnectionManager
 from mq.core.manager import RabbitMQManager
 from mq.core.producer import AsyncRabbitProducer
-from mq.events import MemberLeaveEvent, MessageDeleteEvent
+from mq.events import ChannelDeleteEvent, MemberLeaveEvent, MessageDeleteEvent
 
 
 def confirmation(method, tag, multiple=False):
@@ -212,6 +212,7 @@ async def test_retried_messages_are_published_once_rabbitmq_is_back(broker):
             mq.producers.publish_message_delete_event,
             MessageDeleteEvent(message_id=1295550012345, channel_id=88421),
         ),
+        (mq.producers.publish_channel_delete_event, ChannelDeleteEvent(channel_id=99001)),
         (mq.producers.publish_member_leave_event, MemberLeaveEvent(discord_id=4410)),
     ],
 )

@@ -134,6 +134,8 @@ func ParseEvent(body []byte) (Event, error) {
 			MessageID: required[db.MessageID](p, "message_id"),
 			ChannelID: required[db.ChannelID](p, "channel_id"),
 		}
+	case "channel_delete":
+		event = ChannelDeleted{ChannelID: required[db.ChannelID](p, "channel_id")}
 	case "knowledge_opt_out":
 		event = MemberOptedOut{
 			AuthorID:    required[db.AuthorID](p, "discord_id"),

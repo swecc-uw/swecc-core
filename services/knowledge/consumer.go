@@ -19,6 +19,7 @@ var routingKeys = []string{
 	"discord.message",
 	"discord.message.edit",
 	"discord.message.delete",
+	"discord.channel.delete",
 	"discord.knowledge.opt_out",
 	"discord.knowledge.opt_in",
 	"discord.member.leave",

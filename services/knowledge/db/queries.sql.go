@@ -77,6 +77,20 @@ func (q *Queries) DeleteMessagesByAuthor(ctx context.Context, authorID AuthorID)
 	return result.RowsAffected(), nil
 }
 
+const deleteMessagesByChannel = `-- name: DeleteMessagesByChannel :execrows
+DELETE FROM knowledge.message
+WHERE channel_id = $1 OR parent_channel_id = $1
+`
+
+// A channel's messages include those in the threads under it.
+func (q *Queries) DeleteMessagesByChannel(ctx context.Context, channelID ChannelID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMessagesByChannel, channelID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteOptOut = `-- name: DeleteOptOut :exec
 DELETE FROM knowledge.opt_out WHERE author_id = $1
 `
@@ -132,7 +146,9 @@ const insertMessage = `-- name: InsertMessage :execrows
 
 INSERT INTO knowledge.message
     (message_id, channel_id, parent_channel_id, reply_to_id, author_id, content, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+SELECT $1, $2, $3, $4, $5, $6, $7
+WHERE NOT EXISTS (SELECT 1 FROM knowledge.deleted_channel d
+                  WHERE d.channel_id IN ($2, $3))
 ON CONFLICT (message_id) DO NOTHING
 `
 
@@ -148,6 +164,7 @@ type InsertMessageParams struct {
 
 // Every query the service runs. `make generate` turns this file into typed Go
 // functions in db/, checked against the tables in migrations/.
+// Inserts nothing when the message's channel, or its thread's parent, was deleted.
 func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertMessage,
 		arg.MessageID,
@@ -162,6 +179,18 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (i
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const isAnyChannelDeleted = `-- name: IsAnyChannelDeleted :one
+SELECT EXISTS (SELECT 1 FROM knowledge.deleted_channel
+               WHERE channel_id = ANY($1::bigint[]))
+`
+
+func (q *Queries) IsAnyChannelDeleted(ctx context.Context, channelIds []int64) (bool, error) {
+	row := q.db.QueryRow(ctx, isAnyChannelDeleted, channelIds)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const isOptedOut = `-- name: IsOptedOut :one
@@ -269,5 +298,16 @@ type RecordOptOutParams struct {
 
 func (q *Queries) RecordOptOut(ctx context.Context, arg RecordOptOutParams) error {
 	_, err := q.db.Exec(ctx, recordOptOut, arg.AuthorID, arg.OptedOutAt)
+	return err
+}
+
+const rememberDeletedChannel = `-- name: RememberDeletedChannel :exec
+INSERT INTO knowledge.deleted_channel (channel_id)
+VALUES ($1)
+ON CONFLICT (channel_id) DO NOTHING
+`
+
+func (q *Queries) RememberDeletedChannel(ctx context.Context, channelID ChannelID) error {
+	_, err := q.db.Exec(ctx, rememberDeletedChannel, channelID)
 	return err
 }

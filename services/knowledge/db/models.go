@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+type KnowledgeDeletedChannel struct {
+	ChannelID ChannelID
+	DeletedAt time.Time
+}
+
 type KnowledgeMessage struct {
 	MessageID       MessageID
 	ChannelID       ChannelID

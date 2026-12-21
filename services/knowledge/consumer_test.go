@@ -167,4 +167,7 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, "health", health, Health{ConsumerConnected: true, WatchedChannels: 1})
+
+	publish("discord.channel.delete", botChannelDelete)
+	eventually(t, "the channel purge", func() bool { return stored(t, store, 7) == nil })
 }
