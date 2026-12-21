@@ -322,7 +322,7 @@ type PurgedSinceParams struct {
 	Since    time.Time
 }
 
-// True when the member left or opted out at or after the given time.
+// True when the member left, opted out or was purged at or after the given time.
 func (q *Queries) PurgedSince(ctx context.Context, arg PurgedSinceParams) (bool, error) {
 	row := q.db.QueryRow(ctx, purgedSince, arg.AuthorID, arg.Since)
 	var exists bool

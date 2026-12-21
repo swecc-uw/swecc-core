@@ -66,8 +66,8 @@ const (
 )
 
 // InsertUnlessRemoved stores the message unless its author has opted out,
-// left or opted out after posting it, or the message was deleted or edited
-// before it arrived. The locks
+// left, opted out or was purged by an admin after posting it, or the message
+// was deleted or edited before it arrived. The locks
 // keep such a removal from landing between the check and the insert, which
 // would leave the message behind.
 func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated) (InsertResult, error) {
@@ -175,8 +175,20 @@ func (s MessageStore) Delete(ctx context.Context, id db.MessageID) (bool, error)
 	return rows == 1, err
 }
 
-func (s MessageStore) DeleteByAuthor(ctx context.Context, author db.AuthorID) (int64, error) {
-	return s.queries.DeleteMessagesByAuthor(ctx, author)
+// PurgeAuthor removes every stored message of the member and remembers that
+// nothing they posted up to `at` may be stored, so a message of theirs still
+// waiting in the queue is turned away. What they post later is not affected.
+func (s MessageStore) PurgeAuthor(ctx context.Context, author db.AuthorID, at time.Time) (int64, error) {
+	var removed int64
+	err := s.atomically(ctx, func(queries *db.Queries) error {
+		if err := s.purgeThrough(ctx, queries, author, at, forAWeek); err != nil {
+			return err
+		}
+		var err error
+		removed, err = queries.DeleteMessagesByAuthor(ctx, author)
+		return err
+	})
+	return removed, err
 }
 
 // Leave removes what the member posted up to the moment they left, and

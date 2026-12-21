@@ -92,7 +92,7 @@ SET purged_through = GREATEST(knowledge.member_purge.purged_through, EXCLUDED.pu
     keep = knowledge.member_purge.keep OR EXCLUDED.keep,
     recorded_at = now();
 
--- True when the member left or opted out at or after the given time.
+-- True when the member left, opted out or was purged at or after the given time.
 -- name: PurgedSince :one
 SELECT EXISTS (SELECT 1 FROM knowledge.member_purge
                WHERE author_id = @author_id AND purged_through >= @since::timestamptz);

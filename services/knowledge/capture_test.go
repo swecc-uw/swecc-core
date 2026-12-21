@@ -174,6 +174,22 @@ func TestAMessageThatArrivesAfterItsAuthorLeftIsNotStored(t *testing.T) {
 	expect[Outcome](t, "posted after rejoining", handle(t, capture, created(afterRejoining)), Stored)
 }
 
+func TestAMessageThatArrivesAfterAnAdminPurgeIsNotStored(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, created())
+	if _, err := capture.Store.PurgeAuthor(t.Context(), author, hoursAfterPosting(1)); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func(e *MessageCreated) { e.MessageID = 2 }
+	expect[Outcome](t, "waiting in the queue", handle(t, capture, created(waiting)), Skipped{PostedBeforePurge})
+	expect[Outcome](t, "redelivered", handle(t, capture, created()), Skipped{PostedBeforePurge})
+
+	postedLater := func(e *MessageCreated) { e.MessageID, e.CreatedAt = 3, hoursAfterPosting(2) }
+	expect[Outcome](t, "posted after the purge", handle(t, capture, created(postedLater)), Stored)
+	byOther := func(e *MessageCreated) { e.MessageID, e.AuthorID = 4, otherAuthor }
+	expect[Outcome](t, "another author", handle(t, capture, created(byOther)), Stored)
+}
+
 func TestAMessageFromBeforeAnOptOutIsNotStoredAfterTheOptIn(t *testing.T) {
 	capture := testCapture(t)
 	handle(t, capture, MemberOptedOut{author, hoursAfterPosting(1)})

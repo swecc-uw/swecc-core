@@ -52,6 +52,9 @@ if ! grep -q "Invariant RemovalsAlwaysWin is violated" "$work/forgetful.log"; th
 fi
 echo "Found, as expected: which is why the service keeps an opt-out purge for good."
 
+echo "Admin purge, two consumers: nothing posted before it may be stored after it."
+must_hold AdminPurge.cfg
+
 echo "Two consumers: TLC must find that publish order is not always kept."
 tlc TwoConsumersInOrder.cfg > "$work/order.log" || true
 if ! grep -q "Invariant MatchesPublishOrder is violated" "$work/order.log"; then

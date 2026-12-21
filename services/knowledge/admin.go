@@ -25,7 +25,8 @@ const adminUsage = `usage: knowledge admin <command>
        [--channel ID] [--author ID] [--limit N]
   show MESSAGE_ID               one stored message in full
   delete MESSAGE_ID             remove one stored message
-  purge-author AUTHOR_ID --yes  remove every stored message by one author
+  purge-author AUTHOR_ID --yes  remove every stored message by one author, and
+                                turn away any posted until now that arrives later
   opt-outs                      members who opted out, most recent first`
 
 // RunAdmin runs one admin command and returns what to print.
@@ -94,7 +95,7 @@ func RunAdmin(ctx context.Context, store MessageStore, arguments []string) (stri
 		if !*confirmed {
 			return "nothing removed: pass --yes to confirm", nil
 		}
-		removed, err := store.DeleteByAuthor(ctx, db.AuthorID(authorID))
+		removed, err := store.PurgeAuthor(ctx, db.AuthorID(authorID), time.Now())
 		return fmt.Sprintf("deleted %d messages", removed), err
 	case "opt-outs":
 		optOuts, err := store.OptOuts(ctx)

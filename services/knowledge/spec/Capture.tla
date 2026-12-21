@@ -13,7 +13,8 @@
 (* always ends up as publish order says.  With two, events can be applied  *)
 (* out of order, but a removal (delete, opt-out, leave) still always wins: *)
 (* the database remembers removals and turns away a message that arrives   *)
-(* after its own.                                                          *)
+(* after its own.  The same holds for an admin purge, which skips the      *)
+(* queue.                                                                  *)
 (*                                                                         *)
 (* A backfill reads old messages from Discord's history and publishes them *)
 (* again, with the time they were posted.  It can run long after the       *)
@@ -33,6 +34,7 @@ CONSTANTS
     MessageIds,  \* messages the member may post, e.g. 1..2
     MaxEvents,   \* how many live events the bot publishes in one run
     MaxBackfills,     \* how many messages a backfill reads from history
+    MaxPurges,        \* how many times an admin runs purge-author
     KeepOptOutPurges  \* TRUE as the service is built: an opt-out purge is never forgotten
 
 VARIABLES
@@ -52,12 +54,13 @@ VARIABLES
     gone,       \* Discord: messages the member deleted, which history no longer returns
     leftAt,     \* Discord: when the member last left; their join date is later than this
     pending,    \* backfill: messages read from history and not yet published
-    backfills   \* backfill: messages read from history so far
+    backfills,  \* backfill: messages read from history so far
+    purges      \* admin: purge-author runs so far
 
 database == <<stored, optedOut, deleted, purged, kept>>
 discord == <<postedAt, gone, leftAt>>
 backfill == <<pending, backfills>>
-bot == <<count, wantStored, wantOut, wantPurged, discord, backfill>>
+bot == <<count, wantStored, wantOut, wantPurged, discord, backfill, purges>>
 vars == <<queue, inflight, phase, database, bot>>
 
 \* `at` is the time the bot stamps on the event; for a message, when it was
@@ -87,6 +90,7 @@ TypeOK ==
     /\ count \in Times
     /\ wantStored \subseteq MessageIds
     /\ wantOut \in BOOLEAN
+    /\ purges \in 0..MaxPurges
 
 Init ==
     /\ queue = <<>>
@@ -106,6 +110,7 @@ Init ==
     /\ count = 0
     /\ wantStored = {}
     /\ wantOut = FALSE
+    /\ purges = 0
 
 Max(a, b) == IF a > b THEN a ELSE b
 
@@ -117,7 +122,7 @@ Publish(type, id) ==
     /\ count < MaxEvents
     /\ count' = count + 1
     /\ queue' = Append(queue, Event(type, id, count + 1, IF type = "message" THEN leftAt ELSE 0))
-    /\ UNCHANGED <<inflight, phase, database, backfill>>
+    /\ UNCHANGED <<inflight, phase, database, backfill, purges>>
 
 PostMessage(m) ==
     /\ postedAt[m] = 0
@@ -168,7 +173,7 @@ ReadHistory(m) ==
     /\ m \notin gone
     /\ backfills' = backfills + 1
     /\ pending' = pending \cup {[id |-> m, joined |-> leftAt]}
-    /\ UNCHANGED <<queue, inflight, phase, database, count, wantStored, wantOut, wantPurged, discord>>
+    /\ UNCHANGED <<queue, inflight, phase, database, count, wantStored, wantOut, wantPurged, discord, purges>>
 
 SendBackfilled(p) ==
     /\ p \in pending
@@ -177,7 +182,22 @@ SendBackfilled(p) ==
     /\ wantStored' = IF wantOut \/ p.id \in gone \/ postedAt[p.id] <= wantPurged
                       THEN wantStored
                       ELSE wantStored \cup {p.id}
-    /\ UNCHANGED <<inflight, phase, database, count, wantOut, wantPurged, discord, backfills>>
+    /\ UNCHANGED <<inflight, phase, database, count, wantOut, wantPurged, discord, backfills, purges>>
+
+(***************************************************************************)
+(* An admin runs purge-author (PurgeAuthor in store.go).  It works on the  *)
+(* database directly, not through the queue: one transaction under the     *)
+(* member lock removes the member's messages and remembers the time.       *)
+(* Events published before it may still be waiting.                        *)
+(***************************************************************************)
+AdminPurge ==
+    /\ purges < MaxPurges
+    /\ purges' = purges + 1
+    /\ stored' = {}
+    /\ purged' = Max(purged, count)
+    /\ wantStored' = {}
+    /\ wantPurged' = count
+    /\ UNCHANGED <<queue, inflight, phase, optedOut, deleted, kept, count, wantOut, discord, backfill>>
 
 (***************************************************************************)
 (* A consumer.  Each action is one database transaction or one AMQP        *)
@@ -275,6 +295,7 @@ Next ==
     \/ OptOut
     \/ OptIn
     \/ Leave
+    \/ AdminPurge
     \/ \E m \in MessageIds : ReadHistory(m)
     \/ \E p \in pending : SendBackfilled(p)
     \/ Forget
@@ -297,12 +318,14 @@ Settled == queue = <<>> /\ pending = {} /\ \A c \in Consumers : phase[c] = "idle
 
 \* Once every published event has been applied and acknowledged, nothing is
 \* stored that publish order would not have stored: no deleted message, and
-\* nothing from before the member left or opted out.  Holds for any number
-\* of consumers.
+\* nothing from before the member left, opted out or was purged by an admin.
+\* Holds for any number of consumers.
 RemovalsAlwaysWin == Settled => stored \subseteq wantStored
 
 \* Once settled, the database is exactly what applying the events in
 \* publish order would give.  Failures and redeliveries make no difference.
-\* Holds for one consumer only.
+\* Holds for one consumer only, and without admin purges: an opt-in still
+\* waiting when an admin purges the member is ignored as out of date, so they
+\* stay opted out.
 MatchesPublishOrder == Settled => (stored = wantStored /\ optedOut = wantOut)
 =============================================================================
