@@ -32,15 +32,15 @@ func (p CapturePolicy) Judge(event MessageCreated) Verdict {
 	switch {
 	case !p.watches(event):
 		return ChannelNotWatched
-	case event.InPrivateThread:
-		// A private thread was written for the few people in it.
-		return PrivateThread
 	case event.AuthorIsBot:
 		return AuthorIsBot
 	case !event.AuthorVerified:
 		return AuthorNotVerified
 	case !p.memberLongEnough(event):
 		return AuthorTooNew
+	case event.InPrivateThread:
+		// A private thread was written for the few people in it.
+		return PrivateThread
 	case strings.TrimSpace(event.Content) == "":
 		return EmptyContent
 	}

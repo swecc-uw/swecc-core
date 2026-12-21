@@ -53,12 +53,12 @@ func TestMessagePayloadKeepsItsIDsAndZone(t *testing.T) {
 
 func TestPayloadsTheServiceCannotTrustAreRejected(t *testing.T) {
 	payloads := map[string]string{
-		"message from a bot that predates the new fields":         `{"discord_id": 4410, "channel_id": 88421, "content": "hi", "event_type": "message"}`,
-		"message that does not say whether its thread is private": strings.Replace(botMessage, `"in_private_thread": false, `, "", 1),
-		"unrelated event type":                                    strings.Replace(botMessage, `"message"`, `"reaction_add"`, 1),
-		"timestamp without a zone":                                strings.Replace(botMessage, "21:07:44+00:00", "21:07:44", 1),
-		"opt-out that names no member":                            `{"event_type": "knowledge_opt_out"}`,
-		"not an object":                                           `[1, 2]`,
+		"message from a bot that predates the new fields": `{"discord_id": 4410, "channel_id": 88421, "content": "hi", "event_type": "message"}`,
+		"message silent on whether its thread is private": strings.Replace(botMessage, `"in_private_thread": false, `, "", 1),
+		"unrelated event type":                            strings.Replace(botMessage, `"message"`, `"reaction_add"`, 1),
+		"timestamp without a zone":                        strings.Replace(botMessage, "21:07:44+00:00", "21:07:44", 1),
+		"opt-out that names no member":                    `{"event_type": "knowledge_opt_out"}`,
+		"not an object":                                   `[1, 2]`,
 	}
 	for name, body := range payloads {
 		if event, err := ParseEvent([]byte(body)); err == nil {
