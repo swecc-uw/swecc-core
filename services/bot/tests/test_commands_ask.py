@@ -42,11 +42,13 @@ def make_interaction(role_ids=(VERIFIED_ROLE_ID,), guild_id=SWECC_SERVER, channe
     ctx.guild = None if guild_id is None else MagicMock(id=guild_id)
     if ctx.guild is not None:
         ctx.guild.channels = [make_channel(CHANNEL_ID)]
+        ctx.guild.roles = []
     ctx.response = MagicMock(send_message=AsyncMock(), defer=AsyncMock())
     ctx.followup = MagicMock(send=AsyncMock())
 
     ctx.channel = channel or MagicMock(spec=discord.TextChannel)
     ctx.channel.id = CHANNEL_ID
+    ctx.channel.overwrites = {}
     header = MagicMock()
     thread = MagicMock()
     thread.send = AsyncMock(return_value=MagicMock(jump_url="https://discord.test/in-thread"))
@@ -187,23 +189,91 @@ async def test_a_failed_request_is_told_privately_without_logging_the_question(
     assert "secret question text" not in caplog.text
 
 
-def test_only_channels_every_verified_member_can_read_are_searched():
+def make_role(role_id, bot_managed=False):
+    role = MagicMock(spec=discord.Role)
+    role.id = role_id
+    role.is_bot_managed.return_value = bot_managed
+    return role
+
+
+def make_place(channel_id, readers, spec=discord.TextChannel, overwrites=()):
+    """A channel that only the given roles and members can see and read."""
+    channel = MagicMock(spec=spec)
+    channel.id = channel_id
+    channel.overwrites = {target: MagicMock() for target in overwrites}
+    channel.permissions_for.side_effect = lambda who: MagicMock(
+        view_channel=who in readers, read_message_history=who in readers
+    )
+    return channel
+
+
+def make_server():
+    """A server with a public channel, a members channel and an officers channel."""
+    everyone, verified, officer = make_role(1), make_role(VERIFIED_ROLE_ID), make_role(3)
+    bot_role = make_role(4, bot_managed=True)
     guild = MagicMock()
-    role = guild.get_role.return_value
-    guild.channels = [
-        make_channel(1),
-        make_channel(2, visible=False),
-        make_channel(3, history=False),
-        make_channel(4, spec=discord.ForumChannel),
-        make_channel(5, spec=discord.CategoryChannel),
-    ]
+    guild.roles = [everyone, verified, officer, bot_role]
+    guild.get_role.side_effect = lambda role_id: verified if role_id == VERIFIED_ROLE_ID else None
+    welcome = make_place(10, [everyone, verified, officer, bot_role])
+    members = make_place(11, [verified, officer])
+    forum = make_place(12, [verified, officer], spec=discord.ForumChannel)
+    officers = make_place(13, [officer, bot_role])
+    category = make_place(14, [everyone, verified, officer], spec=discord.CategoryChannel)
+    guild.channels = [welcome, members, forum, officers, category]
+    return guild, welcome, members, officers
 
-    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID) == [1, 4]
-    guild.get_role.assert_called_with(VERIFIED_ROLE_ID)
-    guild.channels[0].permissions_for.assert_called_once_with(role)
 
+def test_only_channels_every_verified_member_can_read_are_searched():
+    guild, _, members, officers = make_server()
+
+    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, members) == [10, 11, 12]
+    # Asked among officers, the answer is still built for every verified member.
+    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, officers) == [10, 11, 12]
+
+    guild.channels.append(make_channel(15, history=False))
+    assert 15 not in ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, members)
+
+    guild.get_role.side_effect = None
     guild.get_role.return_value = None
-    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID) == []
+    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, members) == []
+
+
+def test_verified_only_channels_are_left_out_where_unverified_people_can_read():
+    guild, welcome, members, _ = make_server()
+
+    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, welcome) == [10]
+
+    thread = MagicMock(spec=discord.Thread)
+    thread.parent = welcome
+    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, thread) == [10]
+    thread.parent = members
+    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, thread) == [10, 11, 12]
+    # A thread whose channel is not known could be read by anyone.
+    thread.parent = None
+    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, thread) == []
+
+
+def test_a_guest_let_into_a_members_channel_by_name_narrows_the_search():
+    guild, _, members, _ = make_server()
+    guest = MagicMock(spec=discord.Member, bot=False)
+    helper_bot = MagicMock(spec=discord.Member, bot=True)
+    readers = guild.roles[1:3] + [guest, helper_bot]
+    lounge = make_place(16, readers, overwrites=[guest, helper_bot, guild.roles[1]])
+    guild.channels.append(lounge)
+
+    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, lounge) == [16]
+    assert ask.searchable_channel_ids(guild, VERIFIED_ROLE_ID, members) == [10, 11, 12, 16]
+
+
+async def test_the_channel_asked_in_decides_what_is_searched(client, service, monkeypatch):
+    seen = MagicMock(return_value=[CHANNEL_ID])
+    monkeypatch.setattr(ask, "searchable_channel_ids", seen)
+    ctx = make_interaction()
+
+    await ask.ask(ctx, "how long did Acme take?")
+
+    seen.assert_called_once_with(ctx.guild, VERIFIED_ROLE_ID, ctx.channel)
+    assert service.await_args.args[3] == [CHANNEL_ID]
 
 
 def test_question_cannot_ping_or_format_and_long_thread_names_are_cut():

@@ -74,7 +74,7 @@ What keeps this safe:
 | Rule | Where it is enforced |
 |---|---|
 | Nothing by a member who opted out reaches an answer | Opt-out removes their messages, and the search queries also exclude them. Search reads the live table; nothing is cached or indexed elsewhere. |
-| An answer never shows what its readers could not already read | The bot sends the channels every verified member can read, and only those and their threads are searched. |
+| An answer never shows what its readers could not already read | The bot sends the channels that every verified member can read and that everyone who can see the channel the question was asked in can read too, and only those and their threads are searched. So a question asked in a channel open to unverified people is answered from channels they can read. |
 | Answers do not name members | The model sees authors as letters and is told not to write names. |
 | Verified members in the server only | The bot. |
 | One question per member per `KNOWLEDGE_ASK_COOLDOWN_SECONDS` (default 60), `KNOWLEDGE_ASK_MEMBER_DAILY` per member (20) and `KNOWLEDGE_ASK_SERVER_DAILY` for everyone (300) in any 24 hours | Here, from the `knowledge.ask` table, which holds who asked and when and is emptied after a day. A bot restart does not reset it. |

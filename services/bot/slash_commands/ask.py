@@ -34,24 +34,55 @@ def refusal(ctx: discord.Interaction, swecc_server: int, verified_role_id: int) 
     return None
 
 
-def searchable_channel_ids(guild: discord.Guild, verified_role_id: int) -> List[int]:
-    """Channels every verified member can read.
+def answer_readers(guild: discord.Guild, asked_in: Any) -> Optional[List[Any]]:
+    """The roles and members who can read an answer posted where it was asked.
+
+    A member who can see a channel can see it through @everyone, through one
+    of their roles alone, or through a permission set on them by name, so
+    checking each of those covers every reader. Bots' own roles are left out.
+    None means the readers are unknown.
+    """
+    place = asked_in.parent if isinstance(asked_in, discord.Thread) else asked_in
+    if place is None:
+        return None
+    readers: List[Any] = [
+        role
+        for role in guild.roles
+        if not role.is_bot_managed() and place.permissions_for(role).view_channel
+    ]
+    for target in place.overwrites:
+        if isinstance(target, discord.Member) and not target.bot:
+            if place.permissions_for(target).view_channel:
+                readers.append(target)
+    return readers
+
+
+def searchable_channel_ids(guild: discord.Guild, verified_role_id: int, asked_in: Any) -> List[int]:
+    """Channels that everyone who can read the answer can already read.
 
     The answer is posted where anyone in the channel can see it, so it is
     built only from messages all of them could already read, whatever else
-    the asking member has access to.
+    the asking member has access to. That is every verified member, plus
+    anyone else who can see the channel the question was asked in: in a
+    channel open to unverified people, verified-only channels are left out.
     """
     role = guild.get_role(verified_role_id)
-    if role is None:
+    readers = answer_readers(guild, asked_in)
+    if role is None or readers is None:
         return []
+    readers = [role] + [reader for reader in readers if reader != role]
     ids = []
     for channel in guild.channels:
         if isinstance(channel, discord.CategoryChannel):
             continue
-        permissions = channel.permissions_for(role)
-        if permissions.view_channel and permissions.read_message_history:
+        if all(can_read(channel, reader) for reader in readers):
             ids.append(channel.id)
     return ids
+
+
+def can_read(channel: Any, reader: Any) -> bool:
+    permissions = channel.permissions_for(reader)
+    return permissions.view_channel and permissions.read_message_history
 
 
 async def request_answer(url: str, asker_id: int, question: str, channel_ids: List[int]) -> dict:
@@ -142,7 +173,7 @@ async def ask(ctx: discord.Interaction, question: app_commands.Range[str, 1, MAX
 
     # Refusals and failures stay private; only an answer is posted for everyone.
     await ctx.response.defer(ephemeral=True)
-    channel_ids = searchable_channel_ids(ctx.guild, bot_context.verified_role_id)
+    channel_ids = searchable_channel_ids(ctx.guild, bot_context.verified_role_id, ctx.channel)
     try:
         result = await request_answer(
             bot_context.knowledge_api_url, ctx.user.id, question, channel_ids
