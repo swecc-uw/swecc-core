@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import random
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
@@ -666,3 +667,71 @@ async def test_service_answer_becomes_markers_by_channel():
         stored_messages=12,
         markers={CHANNEL_ID: Marker(0, 200), 90001: Marker(50, 150)},
     )
+
+
+# Resume, tried on many made-up sequences of runs
+
+
+@pytest.mark.parametrize("seed", range(60))
+async def test_runs_that_stop_or_fail_anywhere_skip_nothing_once_one_finishes(seed):
+    """Whatever cuts runs short, the saved markers never pass a message that was not sent."""
+    rng = random.Random(seed)
+    channel = make_channel(days=range(rng.randint(0, 320)))
+    channel.threads = [
+        make_channel(
+            days=range(400 + 200 * n, 400 + 200 * n + rng.randint(0, 130)),
+            spec=discord.Thread,
+            channel_id=90001 + n,
+        )
+        for n in range(rng.randint(0, 3))
+    ]
+    places = [channel, *channel.threads]
+    everything = {message.id for place in places for message in place.messages}
+    markers, sent = {}, set()
+
+    for _ in range(80):
+        queue = Recorder()
+        run = make_run(channel, queue, dict(markers), limit=rng.randint(1, 250))
+        cut = rng.choice(["nothing", "nothing", "retries", "discord down", "queue down", "stop"])
+        if cut == "retries":
+            rng.choice(places).failures = [http_error(discord.DiscordServerError, 503)] * 3
+        elif cut == "discord down":
+            rng.choice(places).failures = [http_error(discord.DiscordServerError, 503)] * 6
+        elif cut == "queue down":
+            original, after = queue.publish, rng.randint(0, 150)
+
+            async def publish(event, original=original, after=after):
+                return len(queue.events) < after and await original(event)
+
+            run.publish = publish
+        elif cut == "stop":
+            pages = rng.randint(1, 3)
+
+            async def sleep(seconds, run=run, pages=pages):
+                run.stop_requested = len(queue.checkpoints()) >= pages
+
+            run.sleep = sleep
+
+        await run.run()
+
+        # The service applies what the queue accepted, in order.
+        this_run = queue.messages()
+        assert len(this_run) == len(set(this_run)), "a run sent a message twice"
+        sent.update(this_run)
+        for place_id, start, last in queue.checkpoints():
+            markers[place_id] = Marker(start, last)
+        for place in places:
+            marker = markers.get(place.id)
+            behind = {m.id for m in place.messages if marker and m.id <= marker.last}
+            assert behind <= sent, f"{cut}: the marker passed a message that was never sent"
+        for place in places:
+            place.failures = []
+        if run.status == backfill.FINISHED:
+            break
+
+    assert run.status == backfill.FINISHED
+    assert sent == everything
+
+    again = Recorder()
+    await make_run(channel, again, dict(markers)).run()
+    assert again.events == []
