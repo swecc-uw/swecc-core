@@ -25,11 +25,16 @@ type fakeModel struct {
 	err    error
 	prompt string
 	calls  int
+	// during runs while the model is replying; it is given the call's number.
+	during func(call int)
 }
 
 func (f *fakeModel) Answer(_ context.Context, _ string, prompt string) (string, error) {
 	f.calls++
 	f.prompt = prompt
+	if f.during != nil {
+		f.during(f.calls)
+	}
 	return f.reply, f.err
 }
 
@@ -222,6 +227,98 @@ func TestUnusableAnswersAreDroppedAndDoNotCount(t *testing.T) {
 			expect(t, "retry", ask(t, service, "Acme?").Status, Answered)
 		})
 	}
+}
+
+// What can happen to a source while the model is replying.
+func changesDuringAnAnswer(t *testing.T, store MessageStore) map[string]func() {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return map[string]func(){
+		"deleted": func() {
+			_, err := store.Delete(t.Context(), 2)
+			must(err)
+		},
+		"edited": func() {
+			_, err := store.Edit(t.Context(), MessageEdited{MessageID: 2, Content: "never mind", EditedAt: postedAt.Add(time.Hour)})
+			must(err)
+		},
+		"author opted out": func() {
+			_, err := store.OptOut(t.Context(), otherAuthor, postedAt.Add(time.Hour))
+			must(err)
+		},
+		"author purged": func() {
+			_, err := store.DeleteByAuthor(t.Context(), otherAuthor)
+			must(err)
+		},
+	}
+}
+
+func TestSourceChangedDuringTheAnswerIsAskedAgainWithoutIt(t *testing.T) {
+	for name := range changesDuringAnAnswer(t, MessageStore{}) {
+		t.Run(name, func(t *testing.T) {
+			model := &fakeModel{reply: "A member reported 9 days [2]."}
+			service := testAsk(t, model)
+			acmeThread(t, service.Store)
+			change := changesDuringAnAnswer(t, service.Store)[name]
+			model.during = func(call int) {
+				if call == 1 {
+					change()
+					model.reply = "A member reported 12 days [1]."
+				}
+			}
+
+			response := ask(t, service, "How long does Acme take?")
+			expect(t, "model calls", model.calls, 2)
+			expect(t, "status", response.Status, Answered)
+			expect(t, "answer", response.Answer, "A member reported 12 days [1].")
+			expect(t, "second prompt leaves out the old text", strings.Contains(model.prompt, "9 days"), false)
+			for _, source := range response.Sources {
+				stored, err := service.Store.Get(t.Context(), source.MessageID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				expect(t, "cited message is stored", stored != nil, true)
+			}
+		})
+	}
+}
+
+func TestUncitedSourceChangingAlsoDropsTheAnswer(t *testing.T) {
+	model := &fakeModel{reply: "A member asked about it [1]."}
+	service := testAsk(t, model)
+	acmeThread(t, service.Store)
+	model.during = func(call int) {
+		if call == 1 {
+			if _, err := service.Store.Delete(t.Context(), 3); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	expect(t, "status", ask(t, service, "How long does Acme take?").Status, Answered)
+	expect(t, "model calls", model.calls, 2)
+}
+
+func TestSourcesThatKeepChangingGiveNoAnswerAndDoNotCount(t *testing.T) {
+	model := &fakeModel{reply: "A member said so [1]."}
+	service := testAsk(t, model)
+	acmeThread(t, service.Store)
+	model.during = func(call int) {
+		if _, err := service.Store.Delete(t.Context(), db.MessageID(call+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := AskRequest{AskerID: asker, Question: "Acme?", ChannelIDs: []db.ChannelID{watchedChannel}}
+	response, err := service.Ask(t.Context(), request)
+	expect(t, "is ErrNoAnswer", errors.Is(err, ErrNoAnswer), true)
+	expect(t, "answer", response.Answer, "")
+	expect(t, "model calls", model.calls, askAttempts)
+
+	model.during = nil
+	expect(t, "retry", ask(t, service, "Acme?").Status, Answered)
 }
 
 func TestBadQuestionsAreRefusedBeforeAnythingIsCounted(t *testing.T) {

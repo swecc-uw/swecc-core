@@ -128,18 +128,41 @@ func (a AskService) Ask(ctx context.Context, request AskRequest) (AskResponse, e
 	return response, err
 }
 
+// How many times one question is put to the model when its sources change
+// while the model is replying.
+const askAttempts = 2
+
 func (a AskService) answer(ctx context.Context, question string, channels []db.ChannelID) (AskResponse, error) {
-	sources, err := a.Store.FindSources(ctx, question, channels, a.Search)
-	if err != nil {
-		return AskResponse{}, err
+	for attempt := 1; ; attempt++ {
+		sources, err := a.Store.FindSources(ctx, question, channels, a.Search)
+		if err != nil {
+			return AskResponse{}, err
+		}
+		if len(sources) == 0 {
+			return AskResponse{Status: NothingFound}, nil
+		}
+		reply, err := a.Answerer.Answer(ctx, askSystem, askPrompt(question, sources))
+		if err != nil {
+			return AskResponse{}, fmt.Errorf("%w: %w", ErrNoAnswer, err)
+		}
+		// The model takes seconds to reply. A message deleted, edited or purged
+		// in that time, or whose author opted out, may be restated anywhere in
+		// the reply, cited or not, so the whole reply is dropped and the
+		// question is asked again of what is stored now.
+		unchanged, err := a.Store.SourcesUnchanged(ctx, sources, channels)
+		if err != nil {
+			return AskResponse{}, err
+		}
+		if unchanged {
+			return askResponse(reply, sources)
+		}
+		if attempt == askAttempts {
+			return AskResponse{}, fmt.Errorf("%w: the messages changed while the model was replying", ErrNoAnswer)
+		}
 	}
-	if len(sources) == 0 {
-		return AskResponse{Status: NothingFound}, nil
-	}
-	reply, err := a.Answerer.Answer(ctx, askSystem, askPrompt(question, sources))
-	if err != nil {
-		return AskResponse{}, fmt.Errorf("%w: %w", ErrNoAnswer, err)
-	}
+}
+
+func askResponse(reply string, sources []Source) (AskResponse, error) {
 	reply = strings.TrimSpace(reply)
 	cited, err := citedNumbers(reply, len(sources))
 	if err != nil {

@@ -107,6 +107,30 @@ func (s MessageStore) FindSources(ctx context.Context, question string, channels
 	return sources, nil
 }
 
+// SourcesUnchanged reports whether every source is still stored with the same
+// text and may still be read: not deleted, edited or purged, and not by a
+// member who has since opted out.
+func (s MessageStore) SourcesUnchanged(ctx context.Context, sources []Source, channels []db.ChannelID) (bool, error) {
+	ids := make([]int64, len(sources))
+	for i, source := range sources {
+		ids[i] = int64(source.MessageID)
+	}
+	rows, err := s.queries.MessagesByID(ctx, db.MessagesByIDParams{MessageIds: ids, ChannelIds: channelInts(channels)})
+	if err != nil {
+		return false, err
+	}
+	content := make(map[db.MessageID]string, len(rows))
+	for _, row := range rows {
+		content[row.MessageID] = row.Content
+	}
+	for _, source := range sources {
+		if now, stored := content[source.MessageID]; !stored || now != source.Content {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // AskLimits protect the model budget and the channel from one member, and
 // from all members together.
 type AskLimits struct {
