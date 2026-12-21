@@ -9,9 +9,10 @@
 (* the queue and delivers it again.                                        *)
 (*                                                                         *)
 (* The model checker tries every interleaving of these steps and checks    *)
-(* the two properties at the end of this file.  With one consumer they     *)
-(* hold.  With two they do not, which is why the service is deployed       *)
-(* stop-first and never scaled past one replica.                           *)
+(* the two properties at the end of this file.  With one consumer both     *)
+(* hold.  With two, no message is ever stored for an opted-out member, but *)
+(* events can be applied out of order, so the service is still deployed    *)
+(* stop-first as a single replica.                                         *)
 (*                                                                         *)
 (* Left out on purpose: edits (guarded by timestamps, covered by tests),   *)
 (* the capture policy (a pure function of the event) and the opt-in wait   *)
@@ -45,7 +46,7 @@ EventTypes == {"message", "delete", "opt_out", "opt_in"}
 TypeOK ==
     /\ queue \in Seq([type : EventTypes, id : MessageIds \cup {0}])
     /\ inflight \in [Consumers -> [type : EventTypes \cup {"none"}, id : MessageIds \cup {0}]]
-    /\ phase \in [Consumers -> {"idle", "received", "checked", "applied"}]
+    /\ phase \in [Consumers -> {"idle", "received", "applied"}]
     /\ stored \subseteq MessageIds
     /\ optedOut \in BOOLEAN
     /\ posted \subseteq MessageIds
@@ -110,17 +111,13 @@ Receive(c) ==
     /\ phase' = [phase EXCEPT ![c] = "received"]
     /\ UNCHANGED <<stored, optedOut, posted, count, wantStored, wantOut>>
 
-\* SELECT EXISTS (... FROM knowledge.opt_out ...): skip the message, or go on to insert it.
-CheckOptOut(c) ==
+\* One transaction under the member lock: unless knowledge.opt_out has the
+\* member, INSERT ... ON CONFLICT DO NOTHING.  The lock is what makes this a
+\* single step; ApplyOptOut takes the same lock.
+InsertUnlessOptedOut(c) ==
     /\ phase[c] = "received"
     /\ inflight[c].type = "message"
-    /\ phase' = [phase EXCEPT ![c] = IF optedOut THEN "applied" ELSE "checked"]
-    /\ UNCHANGED <<queue, inflight, stored, optedOut, posted, count, wantStored, wantOut>>
-
-\* INSERT ... ON CONFLICT DO NOTHING, in its own transaction after the check.
-Insert(c) ==
-    /\ phase[c] = "checked"
-    /\ stored' = stored \cup {inflight[c].id}
+    /\ stored' = IF optedOut THEN stored ELSE stored \cup {inflight[c].id}
     /\ phase' = [phase EXCEPT ![c] = "applied"]
     /\ UNCHANGED <<queue, inflight, optedOut, posted, count, wantStored, wantOut>>
 
@@ -167,7 +164,7 @@ Next ==
     \/ OptOut
     \/ OptIn
     \/ \E c \in Consumers :
-        \/ Receive(c) \/ CheckOptOut(c) \/ Insert(c)
+        \/ Receive(c) \/ InsertUnlessOptedOut(c)
         \/ ApplyDelete(c) \/ ApplyOptOut(c) \/ ApplyOptIn(c)
         \/ Ack(c) \/ Fail(c)
 

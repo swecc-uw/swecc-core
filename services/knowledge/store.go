@@ -30,8 +30,45 @@ func NewMessageStore(pool *pgxpool.Pool) MessageStore {
 	return MessageStore{pool: pool, queries: db.New(pool)}
 }
 
+type InsertResult int
+
+const (
+	Inserted InsertResult = iota
+	AlreadyPresent
+	AuthorHasOptedOut
+)
+
+// InsertUnlessOptedOut checks the opt-out and stores the message as one step:
+// the member lock keeps an opt-out for the same author from landing between
+// the check and the insert, which would leave the message behind after the purge.
+func (s MessageStore) InsertUnlessOptedOut(ctx context.Context, e MessageCreated) (InsertResult, error) {
+	result := AuthorHasOptedOut
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		queries := s.queries.WithTx(tx)
+		if err := queries.LockMember(ctx, int64(e.AuthorID)); err != nil {
+			return err
+		}
+		if optedOut, err := queries.IsOptedOut(ctx, e.AuthorID); err != nil || optedOut {
+			return err
+		}
+		rows, err := queries.InsertMessage(ctx, insertParams(e))
+		result = AlreadyPresent
+		if rows == 1 {
+			result = Inserted
+		}
+		return err
+	})
+	return result, err
+}
+
+// Insert stores a message without asking whether its author has opted out.
 func (s MessageStore) Insert(ctx context.Context, e MessageCreated) (bool, error) {
-	rows, err := s.queries.InsertMessage(ctx, db.InsertMessageParams{
+	rows, err := s.queries.InsertMessage(ctx, insertParams(e))
+	return rows == 1, err
+}
+
+func insertParams(e MessageCreated) db.InsertMessageParams {
+	return db.InsertMessageParams{
 		MessageID:       e.MessageID,
 		ChannelID:       e.ChannelID,
 		ParentChannelID: e.ParentChannelID,
@@ -39,8 +76,7 @@ func (s MessageStore) Insert(ctx context.Context, e MessageCreated) (bool, error
 		AuthorID:        e.AuthorID,
 		Content:         e.Content,
 		CreatedAt:       e.CreatedAt,
-	})
-	return rows == 1, err
+	}
 }
 
 func (s MessageStore) Edit(ctx context.Context, e MessageEdited) (bool, error) {
@@ -71,11 +107,15 @@ func (s MessageStore) Get(ctx context.Context, id db.MessageID) (*db.KnowledgeMe
 }
 
 // OptOut records the opt-out and purges the member's messages in one
-// transaction. A repeated opt-out keeps the first time.
+// transaction, under the member lock so that no message of theirs is being
+// stored meanwhile. A repeated opt-out keeps the first time.
 func (s MessageStore) OptOut(ctx context.Context, author db.AuthorID, at time.Time) (int64, error) {
 	var removed int64
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		queries := s.queries.WithTx(tx)
+		if err := queries.LockMember(ctx, int64(author)); err != nil {
+			return err
+		}
 		record := db.RecordOptOutParams{AuthorID: author, OptedOutAt: at}
 		if err := queries.RecordOptOut(ctx, record); err != nil {
 			return err

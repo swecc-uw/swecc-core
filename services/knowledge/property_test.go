@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -194,5 +196,31 @@ func TestReferenceModelFollowsTheSpec(t *testing.T) {
 			_, out := model.optedOut[message.AuthorID]
 			expect(t, "opted out", out, c.out)
 		})
+	}
+}
+
+// With two copies of the service on the queue, a member's message and their
+// opt-out can be applied at the same moment. Whichever wins, the message must
+// not be left behind; spec/Capture.tla proves this for the protocol.
+func TestAMessageRacingAnOptOutIsNeverLeftStored(t *testing.T) {
+	capture := testCapture(t)
+	ctx := context.Background()
+	for round := range 300 {
+		message := created(func(e *MessageCreated) {
+			e.MessageID, e.AuthorID = db.MessageID(round+1), db.AuthorID(round+1)
+		})
+		optOut := MemberOptedOut{AuthorID: message.AuthorID, RequestedAt: postedAt}
+
+		var failures [2]error
+		var both sync.WaitGroup
+		both.Go(func() { _, failures[0] = capture.Handle(ctx, message) })
+		both.Go(func() { _, failures[1] = capture.Handle(ctx, optOut) })
+		both.Wait()
+		if err := errors.Join(failures[:]...); err != nil {
+			t.Fatal(err)
+		}
+		if left := stored(t, capture.Store, message.MessageID); left != nil {
+			t.Fatalf("round %d: the message was stored although its author opted out", round)
+		}
 	}
 }

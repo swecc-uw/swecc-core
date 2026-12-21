@@ -199,6 +199,17 @@ func (q *Queries) ListOptOuts(ctx context.Context) ([]KnowledgeOptOut, error) {
 	return items, nil
 }
 
+const lockMember = `-- name: LockMember :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.member', $1::bigint))
+`
+
+// Held until the transaction ends. Storing a member's message and recording
+// their opt-out both take it, so one cannot happen in the middle of the other.
+func (q *Queries) LockMember(ctx context.Context, authorID int64) error {
+	_, err := q.db.Exec(ctx, lockMember, authorID)
+	return err
+}
+
 const lockOptOut = `-- name: LockOptOut :one
 SELECT opted_out_at FROM knowledge.opt_out WHERE author_id = $1 FOR UPDATE
 `

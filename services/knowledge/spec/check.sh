@@ -22,19 +22,26 @@ tlc() {
     java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -config "$1" -metadir "$work/$1" -deadlock Capture.tla
 }
 
-echo "One consumer: every property must hold."
-if ! tlc OneConsumer.cfg > "$work/one.log"; then
-    cat "$work/one.log"
-    exit 1
-fi
-grep -E "No error has been found|distinct states found" "$work/one.log"
+must_hold() {
+    if ! tlc "$1" > "$work/$1.log"; then
+        cat "$work/$1.log"
+        exit 1
+    fi
+    grep -E "No error has been found|distinct states found" "$work/$1.log"
+}
 
-echo "Two consumers: TLC must find the message stored after an opt-out."
-tlc TwoConsumers.cfg > "$work/two.log" || true
-if ! grep -q "Invariant NothingStoredWhileOptedOut is violated" "$work/two.log"; then
-    cat "$work/two.log"
-    echo "Expected a violation with two consumers. If the protocol is now safe"
-    echo "with two, move that invariant's check into the passing run above."
+echo "One consumer: both properties must hold."
+must_hold OneConsumer.cfg
+
+echo "Two consumers: nothing may ever be stored for an opted-out member."
+must_hold TwoConsumers.cfg
+
+echo "Two consumers: TLC must find events applied out of order."
+tlc TwoConsumersInOrder.cfg > "$work/order.log" || true
+if ! grep -q "Invariant MatchesPublishOrder is violated" "$work/order.log"; then
+    cat "$work/order.log"
+    echo "Expected a violation with two consumers. If the protocol now keeps"
+    echo "publish order with two, move this check into the passing runs above."
     exit 1
 fi
 echo "Found, as expected. The service must run as a single replica."

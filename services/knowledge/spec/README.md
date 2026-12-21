@@ -21,21 +21,29 @@ pull request.
 
 | Run | Result |
 |---|---|
-| `OneConsumer.cfg`: one consumer, two messages, five events | Both properties hold in all 17,148 reachable states. |
-| `TwoConsumers.cfg`: two consumers, two messages, three events | `NothingStoredWhileOptedOut` fails. |
+| `OneConsumer.cfg`: one consumer, two messages, five events | Both properties hold in all 14,780 reachable states. |
+| `TwoConsumers.cfg`: two consumers, two messages, five events | `NothingStoredWhileOptedOut` holds in all 81,053 reachable states. |
+| `TwoConsumersInOrder.cfg`: two consumers, two messages, three events | `MatchesPublishOrder` fails. |
 
-The failure with two consumers is real, and it is the reason the service is
-deployed stop-first as a single replica. The shortest trace TLC finds:
+Two consumers are safe for opt-outs because storing a message and recording
+an opt-out both take a per-member lock (`LockMember` in `queries.sql`), so
+the opt-out check and the insert are one step. Without the lock the model
+finds this trace, and `TestAMessageRacingAnOptOutIsNeverLeftStored` finds it
+in the real code: consumer 1 sees the member is not opted out, consumer 2
+records the opt-out and purges, consumer 1 inserts the message, and it stays.
 
-1. The member posts a message, then opts out. Both events are queued.
-2. Consumer 1 takes the message. Consumer 2 takes the opt-out.
-3. Consumer 1 checks `knowledge.opt_out`: the member is not in it yet.
-4. Consumer 2 records the opt-out and purges the member's messages.
-5. Consumer 1 inserts the message. It now sits in the database of a member
-   who has opted out, and nothing will remove it.
+Two consumers still do not keep the order of events, and no lock can fix
+that, because RabbitMQ hands the next event to the second consumer before the
+first has finished. The shortest trace TLC finds:
 
-`check.sh` expects that failure, so the run also fails if a change to the
-model makes two consumers look safe without anyone deciding that they are.
+1. The member posts a message, then deletes it. Both events are queued.
+2. Consumer 1 takes the message. Consumer 2 takes the delete.
+3. Consumer 2 applies the delete: nothing to remove yet.
+4. Consumer 1 inserts the message. It stays stored although it was deleted.
+
+So the service is still deployed stop-first as a single replica. `check.sh`
+expects that failure, so the run also fails if a change to the model makes
+two consumers look fully safe without anyone deciding that they are.
 
 ## What it does not show
 

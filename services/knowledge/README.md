@@ -24,7 +24,7 @@ When a member leaves the server, or is kicked or banned, their stored messages a
 
 The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOLDOWN_SECONDS` (default 600), and only for verified members in the server. That cooldown is held in the bot's memory and resets when the bot restarts; the opt-in wait is enforced here from the stored opt-out time.
 
-The requests travel through the same queue as messages and are applied in order, so a message sent before an opt-out cannot be stored after it. That holds only while a single copy of the service reads the queue: [`spec/`](spec/README.md) has a TLA+ model of the protocol that proves it for one consumer and shows how it breaks with two. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
+The requests travel through the same queue as messages and are applied in order, so a message sent before an opt-out cannot be stored after it. That ordering holds only while a single copy of the service reads the queue, so it is deployed as one. A per-member lock keeps opt-outs safe even if two copies ever overlap. [`spec/`](spec/README.md) has a TLA+ model of the protocol that proves both points. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
 
 ## Layout
 

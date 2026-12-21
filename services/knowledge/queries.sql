@@ -57,3 +57,8 @@ SELECT EXISTS (SELECT 1 FROM knowledge.opt_out WHERE author_id = $1);
 
 -- name: ListOptOuts :many
 SELECT * FROM knowledge.opt_out ORDER BY opted_out_at DESC;
+
+-- Held until the transaction ends. Storing a member's message and recording
+-- their opt-out both take it, so one cannot happen in the middle of the other.
+-- name: LockMember :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.member', sqlc.arg(author_id)::bigint));

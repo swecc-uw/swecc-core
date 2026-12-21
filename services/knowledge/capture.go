@@ -86,15 +86,14 @@ func (c CaptureService) create(ctx context.Context, event MessageCreated) (Outco
 	if verdict := c.Policy.Judge(event); verdict != Eligible {
 		return Skipped{verdict}, nil
 	}
-	optedOut, err := c.Store.IsOptedOut(ctx, event.AuthorID)
-	if err != nil {
-		return nil, err
-	}
-	if optedOut {
-		return Skipped{AuthorOptedOut}, nil
-	}
-	stored, err := c.Store.Insert(ctx, event)
-	return either(stored, Stored, AlreadyStored), err
+	result, err := c.Store.InsertUnlessOptedOut(ctx, event)
+	return insertOutcomes[result], err
+}
+
+var insertOutcomes = map[InsertResult]Outcome{
+	Inserted:          Stored,
+	AlreadyPresent:    AlreadyStored,
+	AuthorHasOptedOut: Skipped{AuthorOptedOut},
 }
 
 func either(condition bool, yes, no Applied) Applied {
