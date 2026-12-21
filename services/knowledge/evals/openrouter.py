@@ -4,13 +4,7 @@ from collections.abc import Callable
 
 import httpx
 from evals.prompt import Prompt
-from evals.provider import (
-    Completion,
-    ModelId,
-    ProviderError,
-    ReasoningRequiredError,
-    ReasoningUsed,
-)
+from evals.provider import Completion, ModelId, ProviderError, ReasoningRequiredError, ReasoningUsed
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 
