@@ -58,6 +58,13 @@ deploy_service() {
   log INFO "Pulling latest image"
   docker pull "$image"
 
+  if [[ "$svc" == "knowledge" ]]; then
+    # Before the env file below: rabbitmq.sh uses and removes the same /tmp path.
+    docker config inspect "$config_name" &>/dev/null || die "Docker config not found: $config_name"
+    log INFO "Ensuring RabbitMQ user for $svc"
+    bash "${REPO_ROOT}/s/ops/rabbitmq.sh" create-user "$svc" || die "Failed to create RabbitMQ user for $svc"
+  fi
+
   log INFO "Preparing environment from Docker config"
   swarm_config_to_env_file "$config_name" "/tmp/${svc}_env.tmp"
 

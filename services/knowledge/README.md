@@ -83,7 +83,7 @@ The service reads its environment from the `knowledge_env` Swarm config, which i
 |---|---|
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | The user must be allowed to create the `knowledge` schema, because migrations run when the container starts. |
 | `RABBIT_HOST`, `RABBIT_PORT`, `RABBIT_VHOST` | Same broker as the bot. |
-| `KNOWLEDGE_RABBIT_USER`, `KNOWLEDGE_RABBIT_PASS` | After adding them, run the "RabbitMQ User Setup" workflow for `knowledge` to create the login. |
+| `KNOWLEDGE_RABBIT_USER`, `KNOWLEDGE_RABBIT_PASS` | Each deploy creates this login, or resets its password to match, before starting the service. The "RabbitMQ User Setup" workflow does the same by hand. |
 | `KNOWLEDGE_CHANNEL_IDS` | Comma-separated channel IDs. Leave empty to deploy without storing anything. |
 | `KNOWLEDGE_MINIMUM_MEMBERSHIP_DAYS`, `KNOWLEDGE_OPT_IN_WAIT_HOURS` | Optional; default to 7 and 24. |
 
