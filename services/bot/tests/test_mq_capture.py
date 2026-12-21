@@ -3,7 +3,12 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import discord
-from mq.capture import build_delete_events, build_edit_event, build_message_event
+from mq.capture import (
+    build_backfill_event,
+    build_delete_events,
+    build_edit_event,
+    build_message_event,
+)
 from mq.events import DiscordEventType
 
 VERIFIED_ROLE_ID = 666
@@ -132,3 +137,16 @@ def test_delete_events_cover_every_message_id():
         (1, 88421, DiscordEventType.MESSAGE_DELETE),
         (2, 88421, DiscordEventType.MESSAGE_DELETE),
     ]
+
+
+def test_history_message_is_the_live_event_under_its_own_type():
+    message = make_message(
+        make_member([VERIFIED_ROLE_ID]), make_channel(discord.Thread, 90001, parent_id=88421)
+    )
+
+    live = build_message_event(message, VERIFIED_ROLE_ID).__dict__
+    backfilled = build_backfill_event(message, VERIFIED_ROLE_ID).__dict__
+
+    assert backfilled.pop("event_type") is DiscordEventType.MESSAGE_BACKFILL
+    assert live.pop("event_type") is DiscordEventType.MESSAGE
+    assert backfilled == live

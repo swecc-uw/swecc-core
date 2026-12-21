@@ -1,6 +1,6 @@
 # swecc-knowledge
 
-Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit, delete, opt-out and leave events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
+Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit, delete, opt-out, leave and backfill events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
 
 A message is stored when all of these hold:
 
@@ -26,6 +26,37 @@ The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOL
 
 The requests travel through the same queue as messages and are applied in order, so a message sent before an opt-out cannot be stored after it. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
 
+## Backfill
+
+Capture only sees messages posted while it is on. An officer fills in the history of a captured channel with the bot:
+
+| Command | What it does |
+|---|---|
+| `/knowledge backfill channel:#x` | Reads the channel and its public threads, oldest message first, and sends each message here. It is a dry run that only counts unless `dry_run` is set to false. |
+| `/knowledge backfill-status` | Progress of the running backfill, or the result of the last one |
+| `/knowledge backfill-stop` | Stops the running backfill after the page it is on |
+
+A backfilled message goes through the same rules as a live one, with the author's roles and join date as they are now. So messages from members who have left, lost the verified role or opted out are not stored, and a member who left and rejoined has only the messages since they rejoined stored. Private threads are not read. Sending a message twice changes nothing, because rows are keyed by message ID.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `after` | none | Only messages from this date on (`YYYY-MM-DD`, UTC) |
+| `limit` | 5000 | Most messages to read in one run |
+| `pace` | 1 | Seconds between requests to Discord. Each request returns at most 100 messages. |
+| `threads` | yes | Also read the channel's active and archived public threads |
+| `dry_run` | yes | Count what would be sent and send nothing |
+| `restart` | no | Ignore the saved position and read from the start |
+
+Only officers can run these, in the server, and one backfill runs at a time. The result is posted in the bot's admin channel with who started it.
+
+**Rate limits and failures.** discord.py waits out Discord's rate limits by itself, both per channel and global, and repeats the request. If a request still fails with a rate limit, a server error or a dropped connection, the bot waits 2, 4, 8, 16 and 32 seconds between further attempts and then ends the run as failed. Nothing is lost: run the command again and it continues.
+
+**Resuming.** After each page the bot sends a checkpoint behind that page's messages, and this service saves it in `knowledge.backfill_progress`, one row per channel and thread. Because events are applied in order, a saved checkpoint means the messages before it were handled. The next run asks `GET /backfill/progress?channel_id=ID` on port 8012 where each channel got to and continues from there, also after a bot restart. The bot finds the service at `KNOWLEDGE_URL` (default `http://swecc-knowledge:8012`). The answer holds IDs and counts only.
+
+Backfill events travel on their own exchange, `swecc-knowledge-exchange`, into the same queue as live events. The bot logs every body that passes through `swecc-bot-exchange`, so history sent there would be copied into its log.
+
+A message deleted or edited in the moment between the bot reading its page and this service applying it is stored as it was read; the window is the time one page spends in the queue.
+
 ## Layout
 
 The service is one Go program. Go 1.26 or newer is the only thing to install.
@@ -34,9 +65,10 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 |---|---|
 | `main.go` | Command line: `serve` (default), `migrate`, `admin`, `health` |
 | `settings.go` | Environment variables |
-| `events.go` | The six event types and strict parsing of what the bot sends |
+| `events.go` | The event types and strict parsing of what the bot sends |
 | `policy.go` | The rules above |
 | `capture.go` | What each event does and the outcome that is logged |
+| `backfill.go` | `GET /backfill/progress`, which the bot reads before a backfill |
 | `consumer.go` | RabbitMQ: one event at a time, reconnects by itself |
 | `store.go` | Transactions around the generated queries |
 | `queries.sql`, `migrations/` | All SQL. `db/` is generated from them, see below |

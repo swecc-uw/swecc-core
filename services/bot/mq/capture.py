@@ -1,7 +1,8 @@
+from dataclasses import replace
 from typing import Iterable, List, Optional
 
 import discord
-from mq.events import MessageDeleteEvent, MessageEditEvent, MessageEvent
+from mq.events import DiscordEventType, MessageDeleteEvent, MessageEditEvent, MessageEvent
 
 
 def build_message_event(message: discord.Message, verified_role_id: int) -> MessageEvent:
@@ -20,6 +21,14 @@ def build_message_event(message: discord.Message, verified_role_id: int) -> Mess
         author_is_bot=bool(author.bot),
         author_verified=is_member and any(role.id == verified_role_id for role in author.roles),
         author_joined_at=joined_at.isoformat() if joined_at else None,
+    )
+
+
+def build_backfill_event(message: discord.Message, verified_role_id: int) -> MessageEvent:
+    """A message read from history. Its author is a plain user, and so unverified, once they have left."""
+    return replace(
+        build_message_event(message, verified_role_id),
+        event_type=DiscordEventType.MESSAGE_BACKFILL,
     )
 
 

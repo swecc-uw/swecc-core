@@ -63,7 +63,13 @@ def test_setup_registers_opt_out_and_opt_in_under_one_group(client):
     (group,) = client.tree.add_command.call_args.args
 
     assert group.name == "knowledge"
-    assert sorted(command.name for command in group.commands) == ["opt-in", "opt-out"]
+    assert sorted(command.name for command in group.commands) == [
+        "backfill",
+        "backfill-status",
+        "backfill-stop",
+        "opt-in",
+        "opt-out",
+    ]
 
 
 async def test_opt_out_publishes_the_callers_own_id_and_replies_privately(client, publish_opt_out):
