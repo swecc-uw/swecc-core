@@ -24,7 +24,7 @@ When a member leaves the server, or is kicked or banned, their stored messages a
 
 The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOLDOWN_SECONDS` (default 600), and only for verified members in the server. That cooldown is held in the bot's memory and resets when the bot restarts; the opt-in wait is enforced here from the stored opt-out time.
 
-The requests travel through the same queue as messages, and a removal always wins: a message is never stored after its own delete, after its author's opt-out or leave, or with the text from before an edit, even when events are redelivered or two copies of the service overlap and apply them out of order. For that the service remembers for a week which messages were deleted or edited before they arrived (`knowledge.withheld_message`, IDs only) and up to what time each member's posts were purged (`knowledge.member_purge`). With two copies it may skip a message it could have stored, never the reverse, so one copy is still the normal deployment. [`spec/`](spec/README.md) has a TLA+ model of the protocol that proves this. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
+The requests travel through the same queue as messages, and a removal always wins: a message is never stored after its own delete, after its author's opt-out or leave, or with the text from before an edit, even when events are redelivered or two copies of the service overlap and apply them out of order. For that the service remembers for a week which messages were deleted or edited before they arrived (`knowledge.withheld_message`, IDs only) and up to what time each member's posts were purged (`knowledge.member_purge`). A purge that came from an opt-out is kept for good, a member ID and a time, so that a later backfill cannot bring those messages back after the member opts in again. With two copies it may skip a message it could have stored, never the reverse, so one copy is still the normal deployment. [`spec/`](spec/README.md) has a TLA+ model of the protocol that proves this. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
 
 ## Backfill
 
@@ -55,7 +55,7 @@ Only officers can run these, in the server, and one backfill runs at a time. The
 
 Backfill events travel on their own exchange, `swecc-knowledge-exchange`, into the same queue as live events. The bot logs every body that passes through `swecc-bot-exchange`, so history sent there would be copied into its log.
 
-A message deleted or edited in the moment between the bot reading its page and this service applying it is stored as it was read; the window is the time one page spends in the queue.
+A message deleted between the bot reading its page and this service applying it is not stored, and neither is anything a member's opt-out or leave removed, however long ago; [`spec/`](spec/README.md) proves this with the rest of the protocol. A message that was never stored and is edited in the week before a backfill is skipped by that backfill, because the service cannot tell the copy from one with the old text; a run with `restart` after that week picks it up.
 
 ## Layout
 

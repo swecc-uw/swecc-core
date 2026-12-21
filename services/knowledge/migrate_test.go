@@ -45,7 +45,7 @@ func TestMigrationsRevertAndReapply(t *testing.T) {
 		t.Fatal(err)
 	}
 	version, err := provider.GetDBVersion(t.Context())
-	expect(t, "version", version, 4)
+	expect(t, "version", version, 5)
 	expect(t, "version error", err, nil)
 	expect(t, "tables", len(tables(t)), 6)
 

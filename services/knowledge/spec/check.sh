@@ -36,6 +36,22 @@ must_hold OneConsumer.cfg
 echo "Two consumers: a delete, opt-out or leave must still always win."
 must_hold TwoConsumers.cfg
 
+echo "Backfill, one consumer: history sent again long after must match publish order too."
+must_hold Backfill.cfg
+
+echo "Backfill, two consumers: nothing a member removed may come back."
+must_hold BackfillTwoConsumers.cfg
+
+echo "Backfill, opt-out purges forgotten after a week: TLC must find the message that comes back."
+tlc BackfillForgetful.cfg > "$work/forgetful.log" || true
+if ! grep -q "Invariant RemovalsAlwaysWin is violated" "$work/forgetful.log"; then
+    cat "$work/forgetful.log"
+    echo "Expected a violation when an opt-out purge is forgotten. If a backfill is"
+    echo "now safe without keeping it, drop member_purge.keep and this check."
+    exit 1
+fi
+echo "Found, as expected: which is why the service keeps an opt-out purge for good."
+
 echo "Two consumers: TLC must find that publish order is not always kept."
 tlc TwoConsumersInOrder.cfg > "$work/order.log" || true
 if ! grep -q "Invariant MatchesPublishOrder is violated" "$work/order.log"; then

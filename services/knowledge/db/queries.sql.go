@@ -171,7 +171,7 @@ func (q *Queries) EditMessage(ctx context.Context, arg EditMessageParams) (int64
 }
 
 const forgetMemberPurgesBefore = `-- name: ForgetMemberPurgesBefore :exec
-DELETE FROM knowledge.member_purge WHERE recorded_at < $1
+DELETE FROM knowledge.member_purge WHERE recorded_at < $1 AND NOT keep
 `
 
 func (q *Queries) ForgetMemberPurgesBefore(ctx context.Context, recordedAt time.Time) error {
@@ -393,20 +393,22 @@ func (q *Queries) RecordOptOut(ctx context.Context, arg RecordOptOutParams) erro
 }
 
 const rememberMemberPurge = `-- name: RememberMemberPurge :exec
-INSERT INTO knowledge.member_purge (author_id, purged_through)
-VALUES ($1, $2)
+INSERT INTO knowledge.member_purge (author_id, purged_through, keep)
+VALUES ($1, $2, $3)
 ON CONFLICT (author_id) DO UPDATE
 SET purged_through = GREATEST(knowledge.member_purge.purged_through, EXCLUDED.purged_through),
+    keep = knowledge.member_purge.keep OR EXCLUDED.keep,
     recorded_at = now()
 `
 
 type RememberMemberPurgeParams struct {
 	AuthorID      AuthorID
 	PurgedThrough time.Time
+	Keep          bool
 }
 
 func (q *Queries) RememberMemberPurge(ctx context.Context, arg RememberMemberPurgeParams) error {
-	_, err := q.db.Exec(ctx, rememberMemberPurge, arg.AuthorID, arg.PurgedThrough)
+	_, err := q.db.Exec(ctx, rememberMemberPurge, arg.AuthorID, arg.PurgedThrough, arg.Keep)
 	return err
 }
 

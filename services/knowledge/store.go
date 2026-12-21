@@ -25,10 +25,11 @@ const (
 type MessageStore struct {
 	pool    *pgxpool.Pool
 	queries *db.Queries
+	now     func() time.Time
 }
 
 func NewMessageStore(pool *pgxpool.Pool) MessageStore {
-	return MessageStore{pool: pool, queries: db.New(pool)}
+	return MessageStore{pool: pool, queries: db.New(pool), now: time.Now}
 }
 
 // atomically runs the queries in one transaction.
@@ -38,12 +39,21 @@ func (s MessageStore) atomically(ctx context.Context, work func(*db.Queries) err
 	})
 }
 
-// removalMemory is how long a delete, a leave or an opt-out is remembered in
-// order to turn away a message that arrives after it. Only a message that
-// waited in the queue longer than this could slip past.
+// removalMemory is how long a delete or a leave is remembered in order to
+// turn away a message that arrives after it. Only a message that waited in
+// the queue longer than this could slip past. A backfill reads history at any
+// later time, but it cannot read a deleted message, and the policy turns away
+// what a member posted before they last joined. What an opt-out removed has
+// no such second guard, so that purge is remembered for good (forGood below).
 const removalMemory = 7 * 24 * time.Hour
 
-func forgetBefore() time.Time { return time.Now().Add(-removalMemory) }
+// How long a member's purge is remembered.
+const (
+	forAWeek = false
+	forGood  = true
+)
+
+func (s MessageStore) forgetBefore() time.Time { return s.now().Add(-removalMemory) }
 
 type InsertResult int
 
@@ -136,13 +146,13 @@ func (s MessageStore) Edit(ctx context.Context, e MessageEdited) (bool, error) {
 		if _, err := queries.GetMessage(ctx, e.MessageID); !errors.Is(err, pgx.ErrNoRows) {
 			return err // stored, and this edit is older than the one it has
 		}
-		return withhold(ctx, queries, e.MessageID)
+		return withhold(ctx, queries, e.MessageID, s.forgetBefore())
 	})
 	return rows == 1, err
 }
 
-func withhold(ctx context.Context, queries *db.Queries, id db.MessageID) error {
-	if err := queries.ForgetWithheldMessagesBefore(ctx, forgetBefore()); err != nil {
+func withhold(ctx context.Context, queries *db.Queries, id db.MessageID, forgetBefore time.Time) error {
+	if err := queries.ForgetWithheldMessagesBefore(ctx, forgetBefore); err != nil {
 		return err
 	}
 	return queries.RememberWithheldMessage(ctx, id)
@@ -155,7 +165,7 @@ func (s MessageStore) Delete(ctx context.Context, id db.MessageID) (bool, error)
 		if err := queries.LockMessage(ctx, int64(id)); err != nil {
 			return err
 		}
-		if err := withhold(ctx, queries, id); err != nil {
+		if err := withhold(ctx, queries, id, s.forgetBefore()); err != nil {
 			return err
 		}
 		var err error
@@ -174,7 +184,7 @@ func (s MessageStore) DeleteByAuthor(ctx context.Context, author db.AuthorID) (i
 func (s MessageStore) Leave(ctx context.Context, author db.AuthorID, at time.Time) (int64, error) {
 	var removed int64
 	err := s.atomically(ctx, func(queries *db.Queries) error {
-		if err := purgeThrough(ctx, queries, author, at); err != nil {
+		if err := s.purgeThrough(ctx, queries, author, at, forAWeek); err != nil {
 			return err
 		}
 		var err error
@@ -189,18 +199,18 @@ func (s MessageStore) Leave(ctx context.Context, author db.AuthorID, at time.Tim
 
 // purgeThrough takes the member lock and remembers that nothing the member
 // posted up to `at` may be stored.
-func purgeThrough(ctx context.Context, queries *db.Queries, author db.AuthorID, at time.Time) error {
+func (s MessageStore) purgeThrough(ctx context.Context, queries *db.Queries, author db.AuthorID, at time.Time, keep bool) error {
 	if err := queries.LockMember(ctx, int64(author)); err != nil {
 		return err
 	}
-	return rememberPurge(ctx, queries, author, at)
+	return s.rememberPurge(ctx, queries, author, at, keep)
 }
 
-func rememberPurge(ctx context.Context, queries *db.Queries, author db.AuthorID, at time.Time) error {
-	if err := queries.ForgetMemberPurgesBefore(ctx, forgetBefore()); err != nil {
+func (s MessageStore) rememberPurge(ctx context.Context, queries *db.Queries, author db.AuthorID, at time.Time, keep bool) error {
+	if err := queries.ForgetMemberPurgesBefore(ctx, s.forgetBefore()); err != nil {
 		return err
 	}
-	return queries.RememberMemberPurge(ctx, db.RememberMemberPurgeParams{AuthorID: author, PurgedThrough: at})
+	return queries.RememberMemberPurge(ctx, db.RememberMemberPurgeParams{AuthorID: author, PurgedThrough: at, Keep: keep})
 }
 
 // Get returns nil when the message is not stored.
@@ -218,7 +228,7 @@ func (s MessageStore) Get(ctx context.Context, id db.MessageID) (*db.KnowledgeMe
 func (s MessageStore) OptOut(ctx context.Context, author db.AuthorID, at time.Time) (int64, error) {
 	var removed int64
 	err := s.atomically(ctx, func(queries *db.Queries) error {
-		if err := purgeThrough(ctx, queries, author, at); err != nil {
+		if err := s.purgeThrough(ctx, queries, author, at, forGood); err != nil {
 			return err
 		}
 		record := db.RecordOptOutParams{AuthorID: author, OptedOutAt: at}
@@ -260,8 +270,9 @@ func (s MessageStore) OptIn(ctx context.Context, author db.AuthorID, at time.Tim
 			return err
 		}
 		// Capture resumes from this moment: what they posted while opted
-		// out stays out even if it reaches the service only now.
-		return rememberPurge(ctx, queries, author, at)
+		// out stays out even if it reaches the service only now, or a
+		// backfill reads it again much later.
+		return s.rememberPurge(ctx, queries, author, at, forGood)
 	})
 	return result, err
 }

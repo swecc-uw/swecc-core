@@ -26,9 +26,12 @@ pull request.
 
 | Run | Result |
 |---|---|
-| `OneConsumer.cfg`: one consumer, two messages, five events | All three properties hold in all 58,191 reachable states. |
-| `TwoConsumers.cfg`: two consumers, two messages, five events | The first two properties hold in all 898,500 reachable states. |
+| `OneConsumer.cfg`: one consumer, two messages, five events | All three properties hold in all 80,759 reachable states. |
+| `TwoConsumers.cfg`: two consumers, two messages, five events | The first two properties hold in all 1,192,474 reachable states. |
 | `TwoConsumersInOrder.cfg`: two consumers, two messages, three events | `MatchesPublishOrder` fails. |
+| `Backfill.cfg`: one consumer, two messages, five events, two messages read from history | All three properties hold in all 3,552,625 reachable states. |
+| `BackfillTwoConsumers.cfg`: two consumers, two messages, four events, two messages read from history | The first two properties hold in all 3,805,433 reachable states. |
+| `BackfillForgetful.cfg`: as the service was before it kept opt-out purges | `RemovalsAlwaysWin` fails. |
 
 Two consumers receive events in order but can finish them out of order, so
 the service does not rely on order to keep removed content out. Two things
@@ -53,6 +56,40 @@ The model found each of these the hard way. Earlier versions failed with:
 
 `TestAMessageRacingItsRemovalIsNeverLeftStored` reproduces the first two in
 the real code when the locks are taken out.
+
+## Backfill
+
+A backfill (`/knowledge backfill`) reads old messages from Discord's history
+and publishes them again with the time they were posted. The model has it in
+two steps, as the bot does it: read a message, stamping it with its author's
+join date as it is then, and publish it later. The member can delete the
+message, leave or opt out in between.
+
+A backfill can run long after the database has forgotten its week-old
+removals, so the model also lets the database forget, whenever no event is
+waiting. Three things keep removed content out then, and TLC finds a failing
+trace when any one is taken away:
+
+- **A deleted message** cannot be read from history again. One deleted
+  between the read and the publish is turned away by the memory of the
+  delete, which is still fresh.
+- **A member who left** has a join date later than everything they posted
+  before, and the capture policy turns such messages away.
+- **A member who opted out and back in** has neither guard. The model found
+  it: the message is purged by the opt-out, the purge is forgotten a week
+  later, and a backfill stores the message again. The service therefore
+  keeps a purge that came from an opt-out for good (`member_purge.keep`).
+  `BackfillForgetful.cfg` is the model without that, and `check.sh` expects
+  it to fail.
+
+`TestBackfillLongAfterARemovalDoesNotBringTheMessagesBack` reproduces the
+three cases in the real code, and
+`TestBackfillAfterAnyHistoryBringsNothingRemovedBack` tries generated
+histories.
+
+The model does not cover the backfill's checkpoints or where a run resumes:
+a mistake there can skip a message or send it twice, but cannot store one
+that should not be stored. The bot's tests cover them.
 
 What two consumers still cannot promise is the exact outcome of publish
 order. The shortest trace TLC finds: a member opts out and later opts back

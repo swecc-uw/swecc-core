@@ -291,3 +291,74 @@ func TestAMessageRacingItsEditNeverKeepsTheOldText(t *testing.T) {
 		}
 	}
 }
+
+// A backfill long after the events: the week of removal memory has passed,
+// and every message Discord still has is sent again, stamped with its
+// author's join date as Discord gives it now. Whatever the history was,
+// nothing a member removed may come back. spec/Capture.tla proves this for
+// the protocol; here rapid tries it on the real service.
+func TestBackfillAfterAnyHistoryBringsNothingRemovedBack(t *testing.T) {
+	ctx := context.Background()
+	rapid.Check(t, func(t *rapid.T) {
+		if _, err := testPool.Exec(ctx, emptyEveryTable); err != nil {
+			t.Fatal(err)
+		}
+		capture := CaptureService{Policy: testSettings.Policy, Store: NewMessageStore(testPool)}
+		want := newReference(capture.Policy)
+		onDiscord := map[db.MessageID]MessageCreated{}
+		rejoined := map[db.AuthorID]time.Time{}
+
+		for _, event := range rapid.SliceOfN(anyEvent(capture.Policy), 1, 40).Draw(t, "events") {
+			if _, err := capture.Handle(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+			want.apply(event)
+			switch e := event.(type) {
+			case MessageCreated:
+				if _, posted := onDiscord[e.MessageID]; !posted {
+					onDiscord[e.MessageID] = e
+				}
+			case MessageDeleted:
+				delete(onDiscord, e.MessageID)
+			case MemberLeft:
+				// The hardest case: they are back, and verified, a minute later.
+				if back := e.LeftAt.Add(time.Minute); back.After(rejoined[e.AuthorID]) {
+					rejoined[e.AuthorID] = back
+				}
+			}
+		}
+
+		// Months pass, and some other member's removal makes the service forget old rows.
+		capture.Store = laterStore(capture.Store, 90*24*time.Hour)
+		if _, err := capture.Handle(ctx, MemberLeft{AuthorID: 1, LeftAt: postedAt}); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, id := range slices.Sorted(maps.Keys(onDiscord)) {
+			message := onDiscord[id]
+			message.Backfilled, message.AuthorVerified = true, true
+			if back, left := rejoined[message.AuthorID]; left {
+				message.AuthorJoinedAt = &back
+			}
+			for range rapid.IntRange(1, 2).Draw(t, "deliveries") {
+				if _, err := capture.Handle(ctx, message); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		messages, optedOut := databaseContents(ctx, t, capture.Store)
+		for id, message := range messages {
+			if _, out := optedOut[message.Author]; out {
+				t.Fatalf("message %d is stored although member %d has opted out", id, message.Author)
+			}
+			if purged, ever := want.purged[message.Author]; ever && !message.CreatedAt.After(purged) {
+				t.Fatalf("message %d from %s is stored although member %d left or opted out at %s",
+					id, message.CreatedAt, message.Author, purged)
+			}
+			if _, exists := onDiscord[id]; !exists {
+				t.Fatalf("message %d is stored although it was deleted", id)
+			}
+		}
+	})
+}

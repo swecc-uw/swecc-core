@@ -85,10 +85,11 @@ VALUES ($1)
 ON CONFLICT (message_id) DO NOTHING;
 
 -- name: RememberMemberPurge :exec
-INSERT INTO knowledge.member_purge (author_id, purged_through)
-VALUES ($1, $2)
+INSERT INTO knowledge.member_purge (author_id, purged_through, keep)
+VALUES ($1, $2, $3)
 ON CONFLICT (author_id) DO UPDATE
 SET purged_through = GREATEST(knowledge.member_purge.purged_through, EXCLUDED.purged_through),
+    keep = knowledge.member_purge.keep OR EXCLUDED.keep,
     recorded_at = now();
 
 -- True when the member left or opted out at or after the given time.
@@ -100,7 +101,7 @@ SELECT EXISTS (SELECT 1 FROM knowledge.member_purge
 DELETE FROM knowledge.withheld_message WHERE recorded_at < $1;
 
 -- name: ForgetMemberPurgesBefore :exec
-DELETE FROM knowledge.member_purge WHERE recorded_at < $1;
+DELETE FROM knowledge.member_purge WHERE recorded_at < $1 AND NOT keep;
 
 -- The bot decides the range, so a newer checkpoint replaces the row.
 -- name: SaveBackfillProgress :exec

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/swecc-uw/swecc-core/services/knowledge/db"
 )
@@ -105,4 +106,64 @@ func TestProgressRequestWithoutAChannelIsRefused(t *testing.T) {
 		code, _ := backfillStatus(t, capture, query)
 		expect(t, "status code for "+query, code, http.StatusBadRequest)
 	}
+}
+
+// laterStore is the same database seen some time later.
+func laterStore(store MessageStore, later time.Duration) MessageStore {
+	store.now = func() time.Time { return time.Now().Add(later) }
+	return store
+}
+
+// The service forgets removals after a week, which is longer than any event
+// waits in the queue. A backfill reads history at any time, so what it must
+// not bring back has to be remembered for good. spec/Capture.tla finds each
+// of these cases when the rule that covers it is taken out.
+func TestBackfillLongAfterARemovalDoesNotBringTheMessagesBack(t *testing.T) {
+	optOut := MemberOptedOut{AuthorID: author, RequestedAt: hoursAfterPosting(1)}
+	optIn := MemberOptedIn{AuthorID: author, RequestedAt: hoursAfterPosting(30)}
+	left := MemberLeft{AuthorID: author, LeftAt: hoursAfterPosting(1)}
+	rejoined := hoursAfterPosting(2)
+	// Some other member's removal, months later, is when old rows are forgotten.
+	muchLater := MemberLeft{AuthorID: otherAuthor, LeftAt: hoursAfterPosting(24 * 90)}
+
+	cases := []struct {
+		name     string
+		removal  []Event
+		backfill MessageCreated
+		want     Outcome
+	}{
+		{"opted out and back in", []Event{optOut, optIn}, backfilled(), Skipped{PostedBeforePurge}},
+		{"still opted out", []Event{optOut}, backfilled(), Skipped{AuthorOptedOut}},
+		{"left and rejoined", []Event{left},
+			backfilled(func(e *MessageCreated) { e.AuthorJoinedAt = &rejoined }), Skipped{AuthorTooNew}},
+		{"left for good", []Event{left},
+			backfilled(func(e *MessageCreated) { e.AuthorVerified, e.AuthorJoinedAt = false, nil }), Skipped{AuthorNotVerified}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			capture := testCapture(t)
+			expect[Outcome](t, "live message", handle(t, capture, created()), Stored)
+			for _, event := range c.removal {
+				handle(t, capture, event)
+			}
+			expect(t, "stored after the removal", stored(t, capture.Store, messageID), nil)
+
+			capture.Store = laterStore(capture.Store, 90*24*time.Hour)
+			handle(t, capture, muchLater)
+			expect(t, "backfill", handle(t, capture, c.backfill), c.want)
+			expect(t, "stored after the backfill", stored(t, capture.Store, messageID), nil)
+		})
+	}
+}
+
+// What the member posts after opting back in is backfilled like anyone's.
+func TestBackfillStoresWhatWasPostedAfterTheOptIn(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, MemberOptedOut{AuthorID: author, RequestedAt: hoursAfterPosting(1)})
+	handle(t, capture, MemberOptedIn{AuthorID: author, RequestedAt: hoursAfterPosting(30)})
+	capture.Store = laterStore(capture.Store, 90*24*time.Hour)
+
+	later := backfilled(func(e *MessageCreated) { e.MessageID, e.CreatedAt = 2, hoursAfterPosting(31) })
+	expect[Outcome](t, "posted after the opt-in", handle(t, capture, later), Stored)
+	expect[Outcome](t, "posted before the opt-out", handle(t, capture, backfilled()), Skipped{PostedBeforePurge})
 }
