@@ -5,6 +5,8 @@ from evals.prompt import Prompt
 
 ModelId = NewType("ModelId", str)
 
+# Every run now uses "minimal", like /ask. "off" is kept so that older saved
+# runs can still be graded.
 type ReasoningUsed = Literal["off", "minimal"]
 
 
@@ -17,10 +19,6 @@ class Completion:
 
 
 class ProviderError(Exception):
-    pass
-
-
-class ReasoningRequiredError(ProviderError):
     pass
 
 

@@ -1,14 +1,21 @@
+import asyncio
 import json
 import time
 from collections.abc import Callable
 
 import httpx
 from evals.prompt import Prompt
-from evals.provider import Completion, ModelId, ProviderError, ReasoningRequiredError, ReasoningUsed
+from evals.provider import Completion, ModelId, ProviderError, ReasoningUsed
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 
-REASONING_REQUIRED = "Reasoning is mandatory"
+# What the ai service sends for /ask (services/ai/app/llm/openrouter.py, and the
+# knowledge client in services/ai/app/main.py). A score only says something
+# about /ask while these match.
+TEMPERATURE = 0.2
+COMPLETION_MAX_TOKENS = 2000
+REASONING_EFFORT: ReasoningUsed = "minimal"
+REQUEST_TIMEOUT_SECONDS = 45.0
 
 
 class OpenRouter:
@@ -21,21 +28,15 @@ class OpenRouter:
         self._client = client
         self._api_key = api_key
         self._clock = clock
-        self._cannot_disable: set[ModelId] = set()
 
     async def complete(self, model: ModelId, prompt: Prompt) -> Completion:
         try:
-            return await self._request(model, prompt, self._setting(model))
-        except ReasoningRequiredError:
-            self._cannot_disable.add(model)
-            return await self._request(model, prompt, "minimal")
+            async with asyncio.timeout(REQUEST_TIMEOUT_SECONDS):
+                return await self._request(model, prompt)
+        except TimeoutError as error:
+            raise ProviderError(f"no answer within {REQUEST_TIMEOUT_SECONDS:.0f} s") from error
 
-    def _setting(self, model: ModelId) -> ReasoningUsed:
-        return "minimal" if model in self._cannot_disable else "off"
-
-    async def _request(
-        self, model: ModelId, prompt: Prompt, reasoning: ReasoningUsed
-    ) -> Completion:
+    async def _request(self, model: ModelId, prompt: Prompt) -> Completion:
         started = self._clock()
         first_token: float | None = None
         parts: list[str] = []
@@ -44,15 +45,16 @@ class OpenRouter:
                 "POST",
                 URL,
                 headers={"Authorization": f"Bearer {self._api_key}"},
-                json=_body(model, prompt, reasoning),
+                json=_body(model, prompt),
             ) as response:
                 if response.status_code != httpx.codes.OK:
                     detail = (await response.aread()).decode(errors="replace")[:300]
-                    if REASONING_REQUIRED in detail:
-                        raise ReasoningRequiredError(detail)
                     raise ProviderError(f"HTTP {response.status_code}: {detail}")
                 async for line in response.aiter_lines():
-                    text = _delta_text(line)
+                    text, finish_reason = _delta(line)
+                    if finish_reason == "length":
+                        # The ai service drops a cut-off reply, so /ask fails too.
+                        raise ProviderError("the reply was cut off (finish_reason=length)")
                     if text:
                         if first_token is None:
                             first_token = self._clock() - started
@@ -65,29 +67,29 @@ class OpenRouter:
             text="".join(parts),
             first_token_seconds=first_token,
             total_seconds=self._clock() - started,
-            reasoning=reasoning,
+            reasoning=REASONING_EFFORT,
         )
 
 
-def _body(model: ModelId, prompt: Prompt, reasoning: ReasoningUsed) -> dict[str, object]:
-    body: dict[str, object] = {
+def _body(model: ModelId, prompt: Prompt) -> dict[str, object]:
+    return {
         "model": model,
         "stream": True,
-        "temperature": 0,
+        "max_tokens": COMPLETION_MAX_TOKENS,
+        "temperature": TEMPERATURE,
+        "reasoning": {"exclude": True, "effort": REASONING_EFFORT},
         "messages": [
             {"role": "system", "content": prompt.system},
             {"role": "user", "content": prompt.user},
         ],
     }
-    body["reasoning"] = {"enabled": False} if reasoning == "off" else {"effort": "minimal"}
-    return body
 
 
-def _delta_text(line: str) -> str:
+def _delta(line: str) -> tuple[str, str | None]:
     if not line.startswith("data: ") or line == "data: [DONE]":
-        return ""
+        return "", None
     chunk = json.loads(line.removeprefix("data: "))
     if "error" in chunk:
         raise ProviderError(str(chunk["error"].get("message", chunk["error"])))
-    choices = chunk.get("choices") or [{}]
-    return choices[0].get("delta", {}).get("content") or ""
+    choice = (chunk.get("choices") or [{}])[0]
+    return choice.get("delta", {}).get("content") or "", choice.get("finish_reason")
