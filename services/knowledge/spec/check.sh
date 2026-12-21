@@ -30,13 +30,13 @@ must_hold() {
     grep -E "No error has been found|distinct states found" "$work/$1.log"
 }
 
-echo "One consumer: both properties must hold."
+echo "One consumer: the database must end up exactly as publish order says."
 must_hold OneConsumer.cfg
 
-echo "Two consumers: nothing may ever be stored for an opted-out member."
+echo "Two consumers: a delete, opt-out or leave must still always win."
 must_hold TwoConsumers.cfg
 
-echo "Two consumers: TLC must find events applied out of order."
+echo "Two consumers: TLC must find that publish order is not always kept."
 tlc TwoConsumersInOrder.cfg > "$work/order.log" || true
 if ! grep -q "Invariant MatchesPublishOrder is violated" "$work/order.log"; then
     cat "$work/order.log"
@@ -44,4 +44,4 @@ if ! grep -q "Invariant MatchesPublishOrder is violated" "$work/order.log"; then
     echo "publish order with two, move this check into the passing runs above."
     exit 1
 fi
-echo "Found, as expected. The service must run as a single replica."
+echo "Found, as expected: with two consumers the service can skip more than it should, never less."

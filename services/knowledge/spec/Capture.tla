@@ -9,14 +9,16 @@
 (* the queue and delivers it again.                                        *)
 (*                                                                         *)
 (* The model checker tries every interleaving of these steps and checks    *)
-(* the two properties at the end of this file.  With one consumer both     *)
-(* hold.  With two, no message is ever stored for an opted-out member, but *)
-(* events can be applied out of order, so the service is still deployed    *)
-(* stop-first as a single replica.                                         *)
+(* the properties at the end of this file.  With one consumer the database *)
+(* always ends up as publish order says.  With two, events can be applied  *)
+(* out of order, but a removal (delete, opt-out, leave) still always wins: *)
+(* the database remembers removals and turns away a message that arrives   *)
+(* after its own.                                                          *)
 (*                                                                         *)
 (* Left out on purpose: edits (guarded by timestamps, covered by tests),   *)
 (* the capture policy (a pure function of the event) and the opt-in wait   *)
-(* (here every opt-in is honoured, which is the harder case for safety).   *)
+(* (an opt-in is honoured as soon as it follows the opt-out, which is the   *)
+(* harder case for safety).                                                *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -31,26 +33,34 @@ VARIABLES
     phase,      \* consumer: how far it is with its event
     stored,     \* database: message ids in knowledge.message
     optedOut,   \* database: whether knowledge.opt_out has the member
-    posted,     \* bot: message ids already used
-    count,      \* bot: events published so far
+    deleted,    \* database: message ids in knowledge.withheld_message
+    purged,     \* database: knowledge.member_purge, nothing posted up to this time may be stored
+    postedAt,   \* when each message was posted (created_at), 0 if not yet
+    count,      \* bot: events published so far, which also serves as the clock
     wantStored, \* what `stored` should be once everything is applied
     wantOut     \* what `optedOut` should be once everything is applied
 
-vars == <<queue, inflight, phase, stored, optedOut, posted, count, wantStored, wantOut>>
+database == <<stored, optedOut, deleted, purged>>
+bot == <<postedAt, count, wantStored, wantOut>>
+vars == <<queue, inflight, phase, database, bot>>
 
-Event(type, id) == [type |-> type, id |-> id]
-None == Event("none", 0)
+\* `at` is the time the bot stamps on the event.
+Event(type, id, at) == [type |-> type, id |-> id, at |-> at]
+None == Event("none", 0, 0)
 
-EventTypes == {"message", "delete", "opt_out", "opt_in"}
+EventTypes == {"message", "delete", "opt_out", "opt_in", "leave"}
+Times == 0..MaxEvents
 
 TypeOK ==
-    /\ queue \in Seq([type : EventTypes, id : MessageIds \cup {0}])
-    /\ inflight \in [Consumers -> [type : EventTypes \cup {"none"}, id : MessageIds \cup {0}]]
+    /\ queue \in Seq([type : EventTypes, id : MessageIds \cup {0}, at : Times])
+    /\ inflight \in [Consumers -> [type : EventTypes \cup {"none"}, id : MessageIds \cup {0}, at : Times]]
     /\ phase \in [Consumers -> {"idle", "received", "applied"}]
     /\ stored \subseteq MessageIds
     /\ optedOut \in BOOLEAN
-    /\ posted \subseteq MessageIds
-    /\ count \in 0..MaxEvents
+    /\ deleted \subseteq MessageIds
+    /\ purged \in Times
+    /\ postedAt \in [MessageIds -> Times]
+    /\ count \in Times
     /\ wantStored \subseteq MessageIds
     /\ wantOut \in BOOLEAN
 
@@ -60,44 +70,54 @@ Init ==
     /\ phase = [c \in Consumers |-> "idle"]
     /\ stored = {}
     /\ optedOut = FALSE
-    /\ posted = {}
+    /\ deleted = {}
+    /\ purged = 0
+    /\ postedAt = [m \in MessageIds |-> 0]
     /\ count = 0
     /\ wantStored = {}
     /\ wantOut = FALSE
+
+Max(a, b) == IF a > b THEN a ELSE b
 
 (***************************************************************************)
 (* The bot.  wantStored and wantOut record what applying the events one by *)
 (* one, in the order they were published, would leave in the database.     *)
 (***************************************************************************)
-Publish(event) ==
+Publish(type, id) ==
     /\ count < MaxEvents
     /\ count' = count + 1
-    /\ queue' = Append(queue, event)
-    /\ UNCHANGED <<inflight, phase, stored, optedOut>>
+    /\ queue' = Append(queue, Event(type, id, count + 1))
+    /\ UNCHANGED <<inflight, phase, database>>
 
 PostMessage(m) ==
-    /\ m \notin posted
-    /\ Publish(Event("message", m))
-    /\ posted' = posted \cup {m}
+    /\ postedAt[m] = 0
+    /\ Publish("message", m)
+    /\ postedAt' = [postedAt EXCEPT ![m] = count + 1]
     /\ wantStored' = IF wantOut THEN wantStored ELSE wantStored \cup {m}
     /\ UNCHANGED wantOut
 
 DeleteMessage(m) ==
-    /\ m \in posted
-    /\ Publish(Event("delete", m))
+    /\ postedAt[m] > 0
+    /\ Publish("delete", m)
     /\ wantStored' = wantStored \ {m}
-    /\ UNCHANGED <<posted, wantOut>>
+    /\ UNCHANGED <<postedAt, wantOut>>
 
 OptOut ==
-    /\ Publish(Event("opt_out", 0))
+    /\ Publish("opt_out", 0)
     /\ wantOut' = TRUE
     /\ wantStored' = {}
-    /\ UNCHANGED posted
+    /\ UNCHANGED postedAt
 
 OptIn ==
-    /\ Publish(Event("opt_in", 0))
+    /\ Publish("opt_in", 0)
     /\ wantOut' = FALSE
-    /\ UNCHANGED <<posted, wantStored>>
+    /\ UNCHANGED <<postedAt, wantStored>>
+
+\* The member leaves the server (and may post again after rejoining).
+Leave ==
+    /\ Publish("leave", 0)
+    /\ wantStored' = {}
+    /\ UNCHANGED <<postedAt, wantOut>>
 
 (***************************************************************************)
 (* A consumer.  Each action is one database transaction or one AMQP        *)
@@ -109,46 +129,60 @@ Receive(c) ==
     /\ inflight' = [inflight EXCEPT ![c] = Head(queue)]
     /\ queue' = Tail(queue)
     /\ phase' = [phase EXCEPT ![c] = "received"]
-    /\ UNCHANGED <<stored, optedOut, posted, count, wantStored, wantOut>>
+    /\ UNCHANGED <<database, bot>>
 
-\* One transaction under the member lock: unless knowledge.opt_out has the
-\* member, INSERT ... ON CONFLICT DO NOTHING.  The lock is what makes this a
-\* single step; ApplyOptOut takes the same lock.
-InsertUnlessOptedOut(c) ==
+Applying(c, type) ==
     /\ phase[c] = "received"
-    /\ inflight[c].type = "message"
-    /\ stored' = IF optedOut THEN stored ELSE stored \cup {inflight[c].id}
+    /\ inflight[c].type = type
     /\ phase' = [phase EXCEPT ![c] = "applied"]
-    /\ UNCHANGED <<queue, inflight, optedOut, posted, count, wantStored, wantOut>>
+    /\ UNCHANGED <<queue, inflight, bot>>
 
+\* InsertUnlessRemoved in store.go: one transaction under the member and
+\* message locks, which is what makes the checks and the insert one step.
+InsertUnlessRemoved(c) ==
+    /\ Applying(c, "message")
+    /\ stored' = IF optedOut \/ inflight[c].id \in deleted \/ inflight[c].at <= purged
+                  THEN stored
+                  ELSE stored \cup {inflight[c].id}
+    /\ UNCHANGED <<optedOut, deleted, purged>>
+
+\* Delete: remove the message and remember that it was deleted.
 ApplyDelete(c) ==
-    /\ phase[c] = "received"
-    /\ inflight[c].type = "delete"
+    /\ Applying(c, "delete")
     /\ stored' = stored \ {inflight[c].id}
-    /\ phase' = [phase EXCEPT ![c] = "applied"]
-    /\ UNCHANGED <<queue, inflight, optedOut, posted, count, wantStored, wantOut>>
+    /\ deleted' = deleted \cup {inflight[c].id}
+    /\ UNCHANGED <<optedOut, purged>>
 
-\* One transaction: record the opt-out and remove the member's messages.
+\* OptOut: record it, remove the member's messages, remember the time.
 ApplyOptOut(c) ==
-    /\ phase[c] = "received"
-    /\ inflight[c].type = "opt_out"
+    /\ Applying(c, "opt_out")
     /\ optedOut' = TRUE
     /\ stored' = {}
-    /\ phase' = [phase EXCEPT ![c] = "applied"]
-    /\ UNCHANGED <<queue, inflight, posted, count, wantStored, wantOut>>
+    /\ purged' = Max(purged, inflight[c].at)
+    /\ UNCHANGED deleted
 
+\* OptIn: ignored unless the member is opted out and has not left or opted
+\* out again since it was requested.  Capture resumes from that time, not
+\* from before it.
 ApplyOptIn(c) ==
-    /\ phase[c] = "received"
-    /\ inflight[c].type = "opt_in"
-    /\ optedOut' = FALSE
-    /\ phase' = [phase EXCEPT ![c] = "applied"]
-    /\ UNCHANGED <<queue, inflight, stored, posted, count, wantStored, wantOut>>
+    /\ Applying(c, "opt_in")
+    /\ IF optedOut /\ inflight[c].at > purged
+       THEN optedOut' = FALSE /\ purged' = inflight[c].at
+       ELSE UNCHANGED <<optedOut, purged>>
+    /\ UNCHANGED <<stored, deleted>>
+
+\* Leave: remove what the member posted until then, remember the time.
+ApplyLeave(c) ==
+    /\ Applying(c, "leave")
+    /\ stored' = {m \in stored : postedAt[m] > inflight[c].at}
+    /\ purged' = Max(purged, inflight[c].at)
+    /\ UNCHANGED <<optedOut, deleted>>
 
 Ack(c) ==
     /\ phase[c] = "applied"
     /\ inflight' = [inflight EXCEPT ![c] = None]
     /\ phase' = [phase EXCEPT ![c] = "idle"]
-    /\ UNCHANGED <<queue, stored, optedOut, posted, count, wantStored, wantOut>>
+    /\ UNCHANGED <<queue, database, bot>>
 
 \* A crash, a lost connection or a nack, anywhere before the ack: whatever
 \* the consumer already wrote stays written, and the event is delivered again.
@@ -157,15 +191,16 @@ Fail(c) ==
     /\ queue' = <<inflight[c]>> \o queue
     /\ inflight' = [inflight EXCEPT ![c] = None]
     /\ phase' = [phase EXCEPT ![c] = "idle"]
-    /\ UNCHANGED <<stored, optedOut, posted, count, wantStored, wantOut>>
+    /\ UNCHANGED <<database, bot>>
 
 Next ==
     \/ \E m \in MessageIds : PostMessage(m) \/ DeleteMessage(m)
     \/ OptOut
     \/ OptIn
+    \/ Leave
     \/ \E c \in Consumers :
-        \/ Receive(c) \/ InsertUnlessOptedOut(c)
-        \/ ApplyDelete(c) \/ ApplyOptOut(c) \/ ApplyOptIn(c)
+        \/ Receive(c) \/ InsertUnlessRemoved(c)
+        \/ ApplyDelete(c) \/ ApplyOptOut(c) \/ ApplyOptIn(c) \/ ApplyLeave(c)
         \/ Ack(c) \/ Fail(c)
 
 Spec == Init /\ [][Next]_vars
@@ -178,9 +213,16 @@ Spec == Init /\ [][Next]_vars
 \* recorded as opted out.
 NothingStoredWhileOptedOut == optedOut => stored = {}
 
-\* Once every published event has been applied and acknowledged, the
-\* database is exactly what applying them in publish order would give.
-\* Failures and redeliveries along the way make no difference.
 Settled == queue = <<>> /\ \A c \in Consumers : phase[c] = "idle"
+
+\* Once every published event has been applied and acknowledged, nothing is
+\* stored that publish order would not have stored: no deleted message, and
+\* nothing from before the member left or opted out.  Holds for any number
+\* of consumers.
+RemovalsAlwaysWin == Settled => stored \subseteq wantStored
+
+\* Once settled, the database is exactly what applying the events in
+\* publish order would give.  Failures and redeliveries make no difference.
+\* Holds for one consumer only.
 MatchesPublishOrder == Settled => (stored = wantStored /\ optedOut = wantOut)
 =============================================================================
