@@ -155,6 +155,10 @@ Applied versions are recorded in `knowledge.schema_version`. Migrations take a P
 
 If your local database still has tables from the earlier Python version of this service, drop them once with `DROP SCHEMA knowledge CASCADE;` and start the service again.
 
+## Model evals
+
+`evals/` compares models on answering questions from stored conversations. It is a separate Python tool with its own environment, not part of the service or its image. See `evals/README.md`.
+
 ## Admin commands
 
 There is no admin page for these tables, so the service ships a command line for whoever operates it. It uses the same database settings as the service.
@@ -169,7 +173,3 @@ There is no admin page for these tables, so the service ships a command line for
 | `make admin a='opt-outs'` | Members who opted out and when, most recent first |
 
 In production, run it inside the container: `docker exec <container> /knowledge admin stats`.
-
-## Model evals
-
-`evals/` compares models on answering questions from stored conversations. It is a separate Python tool with its own environment, not part of the service or its image. See `evals/README.md`.
