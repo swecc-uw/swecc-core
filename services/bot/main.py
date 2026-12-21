@@ -7,6 +7,7 @@ import discord
 import mq
 import mq.producers
 import slash_commands.admin as admin
+import slash_commands.ask as ask
 import slash_commands.auth as auth
 import slash_commands.knowledge as knowledge
 import slash_commands.misc as misc
@@ -160,6 +161,7 @@ auth.setup(client, bot_context)
 admin.setup(client, bot_context)
 reading.setup(client, bot_context)
 knowledge.setup(client, bot_context)
+ask.setup(client, bot_context)
 
 
 async def main():
