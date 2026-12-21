@@ -32,7 +32,7 @@ The requests travel through the same queue as messages and are applied in order,
 
 1. The limits below are checked and the question is counted.
 2. Stored messages are searched by word stem, with the question's words OR-ed. Each match brings the message it replies to and the conversation around it (same channel, up to 15 minutes before and an hour after), because a chat answer such as "9 days for me" rarely repeats the question's words. At most 16 messages go to the model.
-3. The prompt numbers the messages and replaces each author with a letter. It is sent to the ai service (`POST /knowledge/answer`), which holds the model key. `KNOWLEDGE_MODEL` on the ai service picks the model; unset, it is the bot chat's model.
+3. The prompt numbers the messages and replaces each author with a letter. It is sent to the ai service (`POST /knowledge/answer`), which holds the model key. The model is `meta/muse-ember-1.1`, which passed every attempt of the evals; `KNOWLEDGE_MODEL` on the ai service overrides it.
 4. The reply is dropped if it cites a number it was not given or cites nothing. Otherwise it goes back to the bot with the messages it cites.
 
 The bot posts the question in the channel and the answer in a thread under it, with links to the cited messages. Refusals, limits and "no notes on that" go to the asking member only.

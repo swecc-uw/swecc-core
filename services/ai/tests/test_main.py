@@ -746,3 +746,9 @@ class TestKnowledgeAnswer:
         pinned = OpenRouter(model_name="knowledge/model", temperature=0.2)
         assert pinned.model_name == "knowledge/model"
         assert pinned.temperature == 0.2
+
+    def test_defaults_to_the_model_the_evals_chose_not_the_chat_model(self):
+        from app.main import DEFAULT_KNOWLEDGE_MODEL, knowledge_client
+
+        assert DEFAULT_KNOWLEDGE_MODEL == "meta/muse-ember-1.1"
+        assert knowledge_client.model_name == DEFAULT_KNOWLEDGE_MODEL
