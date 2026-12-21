@@ -36,10 +36,12 @@ def make_message(author, channel, reference=None):
     return message
 
 
-def make_channel(spec, channel_id, parent_id=None):
+def make_channel(spec, channel_id, parent_id=None, private=False):
     channel = MagicMock(spec=spec)
     channel.id = channel_id
     channel.parent_id = parent_id
+    if spec is discord.Thread:
+        channel.is_private.return_value = private
     return channel
 
 
@@ -58,6 +60,7 @@ def test_channel_message_carries_identity_time_and_eligibility_fields():
         "message_id": 1295550012345,
         "created_at": "2026-10-14T21:07:44+00:00",
         "parent_channel_id": None,
+        "in_private_thread": False,
         "reply_to_id": None,
         "author_is_bot": False,
         "author_verified": True,
@@ -73,6 +76,16 @@ def test_thread_message_reports_parent_channel():
     event = build_message_event(message, VERIFIED_ROLE_ID)
 
     assert (event.channel_id, event.parent_channel_id) == (99001, 88421)
+    assert event.in_private_thread is False
+
+
+def test_private_thread_message_says_so():
+    message = make_message(
+        make_member([VERIFIED_ROLE_ID]),
+        make_channel(discord.Thread, 99001, parent_id=88421, private=True),
+    )
+
+    assert build_message_event(message, VERIFIED_ROLE_ID).in_private_thread is True
 
 
 def test_reply_reports_the_message_it_answers():

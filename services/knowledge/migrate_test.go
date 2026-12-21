@@ -47,7 +47,7 @@ func TestMigrationsRevertAndReapply(t *testing.T) {
 	version, err := provider.GetDBVersion(t.Context())
 	expect(t, "version", version, 5)
 	expect(t, "version error", err, nil)
-	expect(t, "tables", len(tables(t)), 6)
+	expect(t, "tables", len(tables(t)), 7)
 
 	// Applying again is what every container start does.
 	expect(t, "second run", Migrate(t.Context(), testPool), nil)

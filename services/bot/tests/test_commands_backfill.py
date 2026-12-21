@@ -168,6 +168,7 @@ async def test_backfilled_message_is_the_live_event_with_its_own_type(queue):
         "message_id": message_id(3),
         "created_at": "2026-01-04T12:00:00+00:00",
         "parent_channel_id": None,
+        "in_private_thread": False,
         "reply_to_id": None,
         "author_is_bot": False,
         "author_verified": True,
@@ -623,7 +624,7 @@ async def test_backfill_events_leave_on_their_own_exchange_and_are_not_logged(ca
             published.update(message=message, routing_key=routing_key)
             return True
 
-    def get_or_create_producer(name, exchange, exchange_type, routing_key, loop=None):
+    def get_or_create_producer(name, exchange, exchange_type, routing_key, **options):
         published["exchange"] = exchange
         return Producer()
 

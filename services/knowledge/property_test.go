@@ -14,7 +14,7 @@ import (
 	"github.com/swecc-uw/swecc-core/services/knowledge/db"
 )
 
-// These tests hold the real service, on a real database, to the two
+// These tests hold the real service, on a real database, to the
 // properties that spec/Capture.tla proves for the protocol. rapid makes up
 // event histories, delivers some events more than once as RabbitMQ does after
 // a failure, and shrinks any history that breaks a property to a short one.
@@ -27,6 +27,7 @@ type reference struct {
 	optedOut map[db.AuthorID]time.Time
 	withheld map[db.MessageID]bool     // deleted, or edited before it arrived
 	purged   map[db.AuthorID]time.Time // nothing posted up to this time may be stored
+	gone     map[db.ChannelID]bool     // deleted channels and threads
 }
 
 func newReference(policy CapturePolicy) *reference {
@@ -36,6 +37,7 @@ func newReference(policy CapturePolicy) *reference {
 		optedOut: map[db.AuthorID]time.Time{},
 		withheld: map[db.MessageID]bool{},
 		purged:   map[db.AuthorID]time.Time{},
+		gone:     map[db.ChannelID]bool{},
 	}
 }
 
@@ -52,7 +54,8 @@ func (r *reference) apply(event Event) {
 		_, optedOut := r.optedOut[e.AuthorID]
 		_, present := r.messages[e.MessageID]
 		purged, everPurged := r.purged[e.AuthorID]
-		removed := optedOut || r.withheld[e.MessageID] || (everPurged && !e.CreatedAt.After(purged))
+		removed := optedOut || r.withheld[e.MessageID] || (everPurged && !e.CreatedAt.After(purged)) ||
+			r.gone[e.ChannelID] || (e.ParentChannelID != nil && r.gone[*e.ParentChannelID])
 		if r.policy.Judge(e) == Eligible && !removed && !present {
 			r.messages[e.MessageID] = storedMessage{Author: e.AuthorID, Content: e.Content, CreatedAt: e.CreatedAt}
 		}
@@ -82,6 +85,11 @@ func (r *reference) apply(event Event) {
 	case MemberLeft:
 		r.purge(e.AuthorID, e.LeftAt)
 		r.forget(e.AuthorID, func(m storedMessage) bool { return !m.CreatedAt.After(e.LeftAt) })
+	case ChannelDeleted:
+		r.gone[e.ChannelID] = true
+		maps.DeleteFunc(r.messages, func(id db.MessageID, _ storedMessage) bool {
+			return e.ChannelID == watchedChannel || e.ChannelID == threadOf(id)
+		})
 	}
 }
 
@@ -96,7 +104,8 @@ func (r *reference) forget(author db.AuthorID, which func(storedMessage) bool) {
 }
 
 // A handful of members and messages, so that histories keep returning to the
-// same rows. A message always belongs to the same member.
+// same rows. A message always belongs to the same member and to the same
+// thread under the watched channel.
 var (
 	someAuthors  = []db.AuthorID{4401, 4410, 4422}
 	someMessages = []db.MessageID{1, 2, 3, 4, 5, 6}
@@ -106,6 +115,10 @@ func authorOf(id db.MessageID) db.AuthorID {
 	return someAuthors[int(id)%len(someAuthors)]
 }
 
+func threadOf(id db.MessageID) db.ChannelID {
+	return db.ChannelID(99100 + int64(id)%2)
+}
+
 func anyEvent(policy CapturePolicy) *rapid.Generator[Event] {
 	return rapid.Custom(func(t *rapid.T) Event {
 		id := rapid.SampledFrom(someMessages).Draw(t, "message")
@@ -113,9 +126,9 @@ func anyEvent(policy CapturePolicy) *rapid.Generator[Event] {
 		// Minutes are coarse enough to repeat and to land on both sides of the opt-in wait.
 		at := postedAt.Add(time.Duration(rapid.IntRange(0, int(3*policy.OptInWait/time.Minute)).Draw(t, "minutes")) * time.Minute)
 		content := rapid.SampledFrom([]string{"first", "second", "third"}).Draw(t, "content")
-		switch rapid.SampledFrom([]string{"message", "message", "edit", "delete", "opt_out", "opt_in", "leave"}).Draw(t, "type") {
+		switch rapid.SampledFrom([]string{"message", "message", "edit", "delete", "opt_out", "opt_in", "leave", "channel_delete"}).Draw(t, "type") {
 		case "message":
-			return created(func(e *MessageCreated) {
+			return created(inThread(threadOf(id), watchedChannel), func(e *MessageCreated) {
 				e.MessageID, e.AuthorID, e.Content, e.CreatedAt = id, authorOf(id), content, at
 				// One message in five is one the policy turns away.
 				e.AuthorVerified = rapid.IntRange(1, 5).Draw(t, "verified") > 1
@@ -128,6 +141,12 @@ func anyEvent(policy CapturePolicy) *rapid.Generator[Event] {
 			return MemberOptedOut{AuthorID: member, RequestedAt: at}
 		case "opt_in":
 			return MemberOptedIn{AuthorID: member, RequestedAt: at}
+		case "channel_delete":
+			// Mostly a thread: once the whole channel is gone, nothing more is stored.
+			if rapid.IntRange(1, 4).Draw(t, "whole channel") == 1 {
+				return ChannelDeleted{watchedChannel}
+			}
+			return ChannelDeleted{threadOf(id)}
 		}
 		return MemberLeft{AuthorID: member, LeftAt: at}
 	})
@@ -203,6 +222,9 @@ func TestReferenceModelFollowsTheSpec(t *testing.T) {
 	later := message
 	later.CreatedAt = onTime.RequestedAt.Add(time.Minute)
 
+	inAThread := message
+	inThread(threadOf(3), watchedChannel)(&inAThread)
+
 	cases := []struct {
 		name   string
 		events []Event
@@ -218,6 +240,9 @@ func TestReferenceModelFollowsTheSpec(t *testing.T) {
 		{"leaving purges without opting out", []Event{message, MemberLeft{message.AuthorID, postedAt}}, nil, false},
 		{"a message is not stored after its delete", []Event{MessageDeleted{MessageID: 3}, message}, nil, false},
 		{"a message is not stored after its author left", []Event{MemberLeft{message.AuthorID, postedAt}, message}, nil, false},
+		{"deleting a thread removes its messages", []Event{inAThread, ChannelDeleted{threadOf(3)}}, nil, false},
+		{"a message is not stored after its channel's delete", []Event{ChannelDeleted{watchedChannel}, inAThread}, nil, false},
+		{"deleting another thread keeps it", []Event{inAThread, ChannelDeleted{threadOf(4)}}, []db.MessageID{3}, false},
 		{"an old message is not stored after the opt-in", []Event{optOut, onTime, message}, nil, false},
 	}
 	for _, c := range cases {
@@ -247,9 +272,11 @@ func TestAMessageRacingItsRemovalIsNeverLeftStored(t *testing.T) {
 		}
 	}
 	removals := map[string]func(context.Context, CaptureService, MessageCreated) error{
-		"opt-out": event(func(m MessageCreated) Event { return MemberOptedOut{m.AuthorID, m.CreatedAt.Add(time.Minute)} }),
-		"leave":   event(func(m MessageCreated) Event { return MemberLeft{m.AuthorID, m.CreatedAt.Add(time.Minute)} }),
-		"delete":  event(func(m MessageCreated) Event { return MessageDeleted{m.MessageID, m.ChannelID} }),
+		"opt-out":        event(func(m MessageCreated) Event { return MemberOptedOut{m.AuthorID, m.CreatedAt.Add(time.Minute)} }),
+		"leave":          event(func(m MessageCreated) Event { return MemberLeft{m.AuthorID, m.CreatedAt.Add(time.Minute)} }),
+		"delete":         event(func(m MessageCreated) Event { return MessageDeleted{m.MessageID, m.ChannelID} }),
+		"thread delete":  event(func(m MessageCreated) Event { return ChannelDeleted{m.ChannelID} }),
+		"channel delete": event(func(m MessageCreated) Event { return ChannelDeleted{*m.ParentChannelID} }),
 		"admin purge": func(ctx context.Context, capture CaptureService, m MessageCreated) error {
 			_, err := capture.Store.PurgeAuthor(ctx, m.AuthorID, m.CreatedAt.Add(time.Minute))
 			return err
@@ -262,7 +289,8 @@ func TestAMessageRacingItsRemovalIsNeverLeftStored(t *testing.T) {
 			for round := range 300 {
 				message := created(func(e *MessageCreated) {
 					e.MessageID, e.AuthorID = db.MessageID(round+1), db.AuthorID(round+1)
-				})
+				}, inThread(db.ChannelID(2*round+1), db.ChannelID(2*round+2)))
+				capture.Policy.WatchedChannels = map[db.ChannelID]struct{}{*message.ParentChannelID: {}}
 				var failures [2]error
 				var both sync.WaitGroup
 				both.Go(func() { _, failures[0] = capture.Handle(ctx, message) })
@@ -330,6 +358,10 @@ func TestBackfillAfterAnyHistoryBringsNothingRemovedBack(t *testing.T) {
 				}
 			case MessageDeleted:
 				delete(onDiscord, e.MessageID)
+			case ChannelDeleted:
+				maps.DeleteFunc(onDiscord, func(id db.MessageID, _ MessageCreated) bool {
+					return e.ChannelID == watchedChannel || e.ChannelID == threadOf(id)
+				})
 			case MemberLeft:
 				// The hardest case: they are back, and verified, a minute later.
 				if back := e.LeftAt.Add(time.Minute); back.After(rejoined[e.AuthorID]) {

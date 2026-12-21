@@ -10,8 +10,8 @@ three properties:
 - **NothingStoredWhileOptedOut**: at no moment does the database hold a
   message of a member it has recorded as opted out.
 - **RemovalsAlwaysWin**: once every event is applied and acknowledged,
-  nothing is stored that should not be: no deleted message, and nothing a
-  member posted before leaving, opting out or being purged by an admin.
+  nothing is stored that should not be: no deleted message,
+  nothing from a deleted channel or thread, and nothing a member posted before leaving, opting out or being purged by an admin.
   Holds for any number of consumers.
 - **MatchesPublishOrder**: once every event is applied and acknowledged, the
   database is exactly what applying the events once each, in the order the
@@ -26,21 +26,23 @@ pull request.
 
 | Run | Result |
 |---|---|
-| `OneConsumer.cfg`: one consumer, two messages, five events | All three properties hold in all 80,759 reachable states. |
-| `TwoConsumers.cfg`: two consumers, two messages, five events | The first two properties hold in all 1,192,474 reachable states. |
-| `AdminPurge.cfg`: two consumers, two messages, four events, one admin purge | The first two properties hold in all 580,866 reachable states. |
+| `OneConsumer.cfg`: one consumer, two messages, five events | All three properties hold in all 125,795 reachable states. |
+| `TwoConsumers.cfg`: two consumers, two messages, five events | The first two properties hold in all 1,890,743 reachable states. |
+| `AdminPurge.cfg`: two consumers, two messages, four events, one admin purge | The first two properties hold in all 902,361 reachable states. |
 | `TwoConsumersInOrder.cfg`: two consumers, two messages, three events | `MatchesPublishOrder` fails. |
-| `Backfill.cfg`: one consumer, two messages, five events, two messages read from history | All three properties hold in all 3,552,625 reachable states. |
-| `BackfillTwoConsumers.cfg`: two consumers, two messages, four events, two messages read from history | The first two properties hold in all 3,805,433 reachable states. |
+| `Backfill.cfg`: one consumer, two messages, five events, two messages read from history | All three properties hold in all 4,740,181 reachable states. |
+| `BackfillTwoConsumers.cfg`: two consumers, two messages, four events, two messages read from history | The first two properties hold in all 4,729,074 reachable states. |
 | `BackfillForgetful.cfg`: as the service was before it kept opt-out purges | `RemovalsAlwaysWin` fails. |
 
 Two consumers receive events in order but can finish them out of order, so
 the service does not rely on order to keep removed content out. Two things
 make removals win whatever the order:
 
-- **Locks.** Storing a message takes a lock on its author and on the
-  message; a delete, opt-out, leave or admin purge takes the lock for what it removes
-  (`LockMember` and `LockMessage` in `queries.sql`). A removal therefore
+- **Locks.** Storing a message takes a lock on its author, on the message
+  and on its channel and thread; a delete, opt-out, leave, channel delete or
+  admin purge takes the lock for what it removes (`LockMember`, `LockMessage`
+  and `LockChannel` in `queries.sql`). The channel lock is shared between
+  messages, so a busy channel does not slow itself down. A removal therefore
   cannot land between "is this allowed?" and the insert.
 - **Memory.** The database remembers for a week which messages were deleted
   (`knowledge.withheld_message`) and up to what time each member's posts

@@ -29,6 +29,17 @@ func TestIneligibleMessageIsSkippedAndNotStored(t *testing.T) {
 	expect(t, "stored", stored(t, capture.Store, messageID), nil)
 }
 
+func TestPrivateThreadMessageIsNotStoredButItsRemovalsStillApply(t *testing.T) {
+	capture := testCapture(t)
+	inPrivateThread := created(func(e *MessageCreated) {
+		e.ChannelID, e.ParentChannelID, e.InPrivateThread = 99001, new(watchedChannel), true
+	})
+	expect[Outcome](t, "outcome", handle(t, capture, inPrivateThread), Skipped{PrivateThread})
+	expect(t, "stored", stored(t, capture.Store, messageID), nil)
+	expect[Outcome](t, "edit", handle(t, capture, edited("9 days", 5)), EditIgnored)
+	expect[Outcome](t, "delete", handle(t, capture, deleted()), DeleteIgnored)
+}
+
 func TestRedeliveredMessageDoesNotUndoALaterEdit(t *testing.T) {
 	capture := testCapture(t)
 	handle(t, capture, created())
