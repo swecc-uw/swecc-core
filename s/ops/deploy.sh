@@ -85,8 +85,10 @@ deploy_service() {
   fi
 
   if [[ "$service_exists" == "true" ]]; then
-    swarm_recover_if_no_running_tasks "$svc"
-    swarm_reconcile_extra_running_tasks "$svc"
+    if [[ "$svc" != "knowledge" ]]; then
+      swarm_recover_if_no_running_tasks "$svc"
+      swarm_reconcile_extra_running_tasks "$svc"
+    fi
 
     if docker service inspect "$staging_name" &>/dev/null; then
       log WARN "Removing leftover staging service: $staging_name"
@@ -112,6 +114,12 @@ deploy_service() {
       --update-failure-action rollback
       --with-registry-auth
     )
+    if [[ "$svc" == "knowledge" ]]; then
+      # Recovers a stopped or crash-looping service with the new release. The recover step
+      # skipped above would restart the old one and wait for it to become healthy.
+      # With one replica the delay between tasks only holds up Swarm's verdict.
+      update_args+=(--replicas 1 --force --update-delay 0s)
+    fi
     swarm_service_update_with_env "$svc" "/tmp/${svc}_env.tmp" "${update_args[@]}"
 
     if [[ "$svc" == "bench-api" || "$svc" == "bench-worker" ]]; then
@@ -145,7 +153,11 @@ deploy_service() {
       swarm_apply_bench_mq_if_configured "$svc" "/tmp/${svc}_env.tmp"
     fi
 
-    wait_for_service_rollout "$svc"
+    if [[ "$svc" == "knowledge" ]]; then
+      wait_for_service_update_verdict "$svc"
+    else
+      wait_for_service_rollout "$svc"
+    fi
   else
     log INFO "Creating production service: $svc"
 
