@@ -752,3 +752,18 @@ class TestKnowledgeAnswer:
 
         assert DEFAULT_KNOWLEDGE_MODEL == "meta/muse-ember-1.1"
         assert knowledge_client.model_name == DEFAULT_KNOWLEDGE_MODEL
+
+    async def test_asks_for_minimal_reasoning_so_the_reply_is_not_cut_off(self):
+        from app.main import knowledge_client
+
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        http = AsyncMock()
+        http.__aenter__.return_value = http
+        http.post.return_value = response
+        with patch("app.llm.openrouter.httpx.AsyncClient", return_value=http):
+            await knowledge_client.prompt_model("the messages", "the rules")
+
+        body = http.post.await_args.kwargs["json"]
+        assert body["reasoning"] == {"exclude": True, "effort": "minimal"}
+        assert body["temperature"] == 0.2

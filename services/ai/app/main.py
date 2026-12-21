@@ -20,14 +20,18 @@ from .polling import PollingRequest, Status, generate_request_id
 
 # Discord bot chat. Resume review still calls Gemini from mq/consumers.py.
 client = OpenRouter()
-# Answers for the knowledge service's /ask. The default passed every attempt
-# of the knowledge evals and never repeated a member's name or address;
+# Answers for the knowledge service's /ask. The default did best on
+# the knowledge evals and never repeated a member's name or address;
 # KNOWLEDGE_MODEL overrides it. It is deliberately not the bot chat's free
 # pool, whose providers may keep prompts. A low temperature keeps the answer
-# on the quoted messages.
+# on the quoted messages. Minimal reasoning leaves room for the reply: with the
+# chat's token budget, a quarter of the hard eval cases were cut off. The evals
+# use the same settings (services/knowledge/evals/openrouter.py).
 DEFAULT_KNOWLEDGE_MODEL = "meta/muse-ember-1.1"
 knowledge_client = OpenRouter(
-    model_name=os.getenv("KNOWLEDGE_MODEL") or DEFAULT_KNOWLEDGE_MODEL, temperature=0.2
+    model_name=os.getenv("KNOWLEDGE_MODEL") or DEFAULT_KNOWLEDGE_MODEL,
+    temperature=0.2,
+    reasoning_effort="minimal",
 )
 ctx = ContextManager()
 

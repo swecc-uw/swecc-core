@@ -31,10 +31,21 @@ _THINK_BLOCK = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTAL
 class OpenRouter:
     """Text chat client for the Discord bot. Defaults to the free-model router."""
 
-    def __init__(self, model_name: Optional[str] = None, temperature: float = 0.7):
+    def __init__(
+        self,
+        model_name: Optional[str] = None,
+        temperature: float = 0.7,
+        reasoning_effort: Optional[str] = None,
+    ):
         self.api_key = os.getenv("OPENROUTER_API_KEY")
         self.model_name = model_name or os.getenv("OPENROUTER_MODEL", DEFAULT_MODEL)
         self.temperature = temperature
+        # An effort level replaces the token budget; OpenRouter takes one or the other.
+        self.reasoning = (
+            {"effort": reasoning_effort}
+            if reasoning_effort
+            else {"max_tokens": REASONING_MAX_TOKENS}
+        )
 
         if not self.api_key:
             raise ValueError("OPENROUTER_API_KEY environment variable not set")
@@ -72,10 +83,7 @@ class OpenRouter:
                 "messages": messages,
                 "max_tokens": COMPLETION_MAX_TOKENS,
                 "temperature": self.temperature,
-                "reasoning": {
-                    "exclude": True,
-                    "max_tokens": REASONING_MAX_TOKENS,
-                },
+                "reasoning": {"exclude": True, **self.reasoning},
             }
             if pool:
                 choices = [model_id for model_id in pool if model_id not in excluded]
