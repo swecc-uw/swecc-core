@@ -14,7 +14,7 @@ uv run --project evals python -m evals report
 
 `run` saves every answer and timing to `evals/results/run.json` and prints the ranking. `report` grades the saved answers and writes `evals/results/report.html`. Grading happens at report time, so changing a rule or a case does not need another model run.
 
-Every model runs with reasoning disabled. Models that refuse to disable it run at minimal effort instead, and the report shows which setting each model ran with.
+Every model runs with the settings `/ask` uses in production: temperature 0.2, at most 2,000 tokens for reasoning and reply together, a 1,000 token reasoning budget, and 45 seconds to finish. A reply that hits the token limit or the timeout counts as an error, because `/ask` cannot use it either. The values are constants in `openrouter.py`; change them together with the ai service. Runs saved with reasoning `off` or `minimal` used temperature 0 and no token limit, so do not compare their scores with newer ones.
 
 Two question sets ship with the harness. `cases.json` is the default. `cases-hard.json` has longer conversations with distractors, corrections, sarcasm and planted instructions. Pass `--cases` before the command to choose one, for both `run` and `report`:
 

@@ -1,8 +1,11 @@
+import asyncio
 import json
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
+from evals import openrouter
 from evals.openrouter import OpenRouter
 from evals.prompt import Prompt
 from evals.provider import ModelId, ProviderError
@@ -43,31 +46,43 @@ async def test_streamed_chunks_become_one_answer_with_timings() -> None:
 
     assert completion.text == "Two members reported."
     assert (completion.first_token_seconds, completion.total_seconds) == (0.5, 1.0)
-    assert completion.reasoning == "off"
+    assert completion.reasoning == "capped"
     assert sent[0]["model"] == "vendor/model"
-    assert sent[0]["reasoning"] == {"enabled": False}
+    assert sent[0]["temperature"] == 0.2
+    assert sent[0]["max_tokens"] == 2000
+    assert sent[0]["reasoning"] == {"exclude": True, "max_tokens": 1000}
     assert sent[0]["messages"] == [
         {"role": "system", "content": "rules"},
         {"role": "user", "content": "question"},
     ]
 
 
-async def test_model_that_cannot_disable_reasoning_is_retried_at_minimal_effort() -> None:
-    sent: list[object] = []
+async def test_a_reply_cut_off_at_the_token_limit_is_an_error() -> None:
+    cut = "data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "length"}]})
+    response = httpx.Response(200, content=stream(chunk("Two members"), cut, "data: [DONE]"))
 
-    def respond(request: httpx.Request) -> httpx.Response:
-        reasoning = json.loads(request.content)["reasoning"]
-        sent.append(reasoning)
-        if reasoning == {"enabled": False}:
-            return httpx.Response(400, content=b"Reasoning is mandatory for this endpoint")
-        return httpx.Response(200, content=stream(chunk("ok"), "data: [DONE]"))
+    with pytest.raises(ProviderError, match="cut off"):
+        await provider(httpx.MockTransport(lambda _: response)).complete(MODEL, PROMPT)
 
-    openrouter = provider(httpx.MockTransport(respond))
-    first = await openrouter.complete(MODEL, PROMPT)
-    second = await openrouter.complete(MODEL, PROMPT)
 
-    assert (first.reasoning, second.reasoning) == ("minimal", "minimal")
-    assert sent == [{"enabled": False}, {"effort": "minimal"}, {"effort": "minimal"}]
+async def test_a_reply_slower_than_the_ai_services_timeout_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("evals.openrouter.REQUEST_TIMEOUT_SECONDS", 0.01)
+
+    async def never(_: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(60)
+        raise AssertionError
+
+    with pytest.raises(ProviderError, match="no answer within"):
+        await provider(httpx.MockTransport(never)).complete(MODEL, PROMPT)
+
+
+def test_token_limits_and_timeout_match_the_ai_service() -> None:
+    source = (Path(__file__).parents[3] / "ai/app/llm/openrouter.py").read_text()
+
+    for name in ("COMPLETION_MAX_TOKENS", "REASONING_MAX_TOKENS", "REQUEST_TIMEOUT_SECONDS"):
+        assert f"\n{name} = {getattr(openrouter, name)}\n" in source
 
 
 @pytest.mark.parametrize(

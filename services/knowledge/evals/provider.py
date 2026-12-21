@@ -5,7 +5,9 @@ from evals.prompt import Prompt
 
 ModelId = NewType("ModelId", str)
 
-type ReasoningUsed = Literal["off", "minimal"]
+# Every run now uses "capped", the token budget /ask sets. "off" and "minimal"
+# are kept so that runs saved before that can still be graded.
+type ReasoningUsed = Literal["off", "minimal", "capped"]
 
 
 @dataclass(frozen=True)
@@ -17,10 +19,6 @@ class Completion:
 
 
 class ProviderError(Exception):
-    pass
-
-
-class ReasoningRequiredError(ProviderError):
     pass
 
 
