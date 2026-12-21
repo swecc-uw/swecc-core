@@ -160,7 +160,7 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	expect(t, "opted-out member's message", stored(t, store, messageID), nil)
 
 	response := httptest.NewRecorder()
-	healthServer(consumer, len(testSettings.Policy.WatchedChannels)).Handler.
+	httpServer(consumer, len(testSettings.Policy.WatchedChannels), AskService{}).Handler.
 		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 	var health Health
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {

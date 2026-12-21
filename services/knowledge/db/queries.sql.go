@@ -10,6 +10,31 @@ import (
 	"time"
 )
 
+const asksByMember = `-- name: AsksByMember :many
+SELECT asked_at FROM knowledge.ask WHERE asker_id = $1 ORDER BY asked_at DESC
+`
+
+// Newest first.
+func (q *Queries) AsksByMember(ctx context.Context, askerID AuthorID) ([]time.Time, error) {
+	rows, err := q.db.Query(ctx, asksByMember, askerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []time.Time
+	for rows.Next() {
+		var asked_at time.Time
+		if err := rows.Scan(&asked_at); err != nil {
+			return nil, err
+		}
+		items = append(items, asked_at)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const channelStats = `-- name: ChannelStats :many
 SELECT coalesce(parent_channel_id, channel_id)::bigint AS channel_id,
        count(*)                                        AS messages,
@@ -51,6 +76,26 @@ func (q *Queries) ChannelStats(ctx context.Context) ([]ChannelStatsRow, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const countAsks = `-- name: CountAsks :one
+SELECT count(*) FROM knowledge.ask
+`
+
+func (q *Queries) CountAsks(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countAsks)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const deleteAsksBefore = `-- name: DeleteAsksBefore :exec
+DELETE FROM knowledge.ask WHERE asked_at < $1
+`
+
+func (q *Queries) DeleteAsksBefore(ctx context.Context, askedAt time.Time) error {
+	_, err := q.db.Exec(ctx, deleteAsksBefore, askedAt)
+	return err
 }
 
 const deleteMessage = `-- name: DeleteMessage :execrows
@@ -105,6 +150,20 @@ func (q *Queries) EditMessage(ctx context.Context, arg EditMessageParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const forgetAsk = `-- name: ForgetAsk :exec
+DELETE FROM knowledge.ask WHERE asker_id = $1 AND asked_at = $2
+`
+
+type ForgetAskParams struct {
+	AskerID AuthorID
+	AskedAt time.Time
+}
+
+func (q *Queries) ForgetAsk(ctx context.Context, arg ForgetAskParams) error {
+	_, err := q.db.Exec(ctx, forgetAsk, arg.AskerID, arg.AskedAt)
+	return err
 }
 
 const getMessage = `-- name: GetMessage :one
@@ -199,6 +258,16 @@ func (q *Queries) ListOptOuts(ctx context.Context) ([]KnowledgeOptOut, error) {
 	return items, nil
 }
 
+const lockAsker = `-- name: LockAsker :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.ask', 0) # $1::bigint)
+`
+
+// Serializes one member's questions, so two sent together cannot both pass the limits.
+func (q *Queries) LockAsker(ctx context.Context, askerID int64) error {
+	_, err := q.db.Exec(ctx, lockAsker, askerID)
+	return err
+}
+
 const lockOptOut = `-- name: LockOptOut :one
 SELECT opted_out_at FROM knowledge.opt_out WHERE author_id = $1 FOR UPDATE
 `
@@ -208,6 +277,118 @@ func (q *Queries) LockOptOut(ctx context.Context, authorID AuthorID) (time.Time,
 	var opted_out_at time.Time
 	err := row.Scan(&opted_out_at)
 	return opted_out_at, err
+}
+
+const messagesByID = `-- name: MessagesByID :many
+SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
+FROM knowledge.message m
+WHERE m.message_id = ANY ($1::bigint[])
+  AND (m.channel_id = ANY ($2::bigint[])
+       OR m.parent_channel_id = ANY ($2::bigint[]))
+  AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
+`
+
+type MessagesByIDParams struct {
+	MessageIds []int64
+	ChannelIds []int64
+}
+
+type MessagesByIDRow struct {
+	MessageID MessageID
+	ChannelID ChannelID
+	ReplyToID *MessageID
+	AuthorID  AuthorID
+	Content   string
+	CreatedAt time.Time
+}
+
+func (q *Queries) MessagesByID(ctx context.Context, arg MessagesByIDParams) ([]MessagesByIDRow, error) {
+	rows, err := q.db.Query(ctx, messagesByID, arg.MessageIds, arg.ChannelIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MessagesByIDRow
+	for rows.Next() {
+		var i MessagesByIDRow
+		if err := rows.Scan(
+			&i.MessageID,
+			&i.ChannelID,
+			&i.ReplyToID,
+			&i.AuthorID,
+			&i.Content,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nearbyMessages = `-- name: NearbyMessages :many
+SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
+FROM knowledge.message m
+WHERE m.channel_id = $1
+  AND m.created_at BETWEEN $2::timestamptz AND $3::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
+ORDER BY abs(extract(epoch FROM m.created_at - $4::timestamptz))
+LIMIT $5
+`
+
+type NearbyMessagesParams struct {
+	ChannelID ChannelID
+	Earliest  time.Time
+	Latest    time.Time
+	Around    time.Time
+	RowLimit  int32
+}
+
+type NearbyMessagesRow struct {
+	MessageID MessageID
+	ChannelID ChannelID
+	ReplyToID *MessageID
+	AuthorID  AuthorID
+	Content   string
+	CreatedAt time.Time
+}
+
+// The conversation around a match: what was posted in the same channel
+// shortly before and after it.
+func (q *Queries) NearbyMessages(ctx context.Context, arg NearbyMessagesParams) ([]NearbyMessagesRow, error) {
+	rows, err := q.db.Query(ctx, nearbyMessages,
+		arg.ChannelID,
+		arg.Earliest,
+		arg.Latest,
+		arg.Around,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NearbyMessagesRow
+	for rows.Next() {
+		var i NearbyMessagesRow
+		if err := rows.Scan(
+			&i.MessageID,
+			&i.ChannelID,
+			&i.ReplyToID,
+			&i.AuthorID,
+			&i.Content,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const recentMessages = `-- name: RecentMessages :many
@@ -256,6 +437,20 @@ func (q *Queries) RecentMessages(ctx context.Context, arg RecentMessagesParams) 
 	return items, nil
 }
 
+const recordAsk = `-- name: RecordAsk :exec
+INSERT INTO knowledge.ask (asker_id, asked_at) VALUES ($1, $2)
+`
+
+type RecordAskParams struct {
+	AskerID AuthorID
+	AskedAt time.Time
+}
+
+func (q *Queries) RecordAsk(ctx context.Context, arg RecordAskParams) error {
+	_, err := q.db.Exec(ctx, recordAsk, arg.AskerID, arg.AskedAt)
+	return err
+}
+
 const recordOptOut = `-- name: RecordOptOut :exec
 INSERT INTO knowledge.opt_out (author_id, opted_out_at)
 VALUES ($1, $2)
@@ -270,4 +465,62 @@ type RecordOptOutParams struct {
 func (q *Queries) RecordOptOut(ctx context.Context, arg RecordOptOutParams) error {
 	_, err := q.db.Exec(ctx, recordOptOut, arg.AuthorID, arg.OptedOutAt)
 	return err
+}
+
+const searchMessages = `-- name: SearchMessages :many
+SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
+FROM knowledge.message m,
+     (SELECT replace(plainto_tsquery('english', $1::text)::text, '&', '|')::tsquery AS terms) q
+WHERE to_tsvector('english', m.content) @@ q.terms
+  AND (m.channel_id = ANY ($2::bigint[])
+       OR m.parent_channel_id = ANY ($2::bigint[]))
+  AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
+ORDER BY ts_rank(to_tsvector('english', m.content), q.terms) DESC, m.created_at DESC
+LIMIT $3
+`
+
+type SearchMessagesParams struct {
+	Question   string
+	ChannelIds []int64
+	RowLimit   int32
+}
+
+type SearchMessagesRow struct {
+	MessageID MessageID
+	ChannelID ChannelID
+	ReplyToID *MessageID
+	AuthorID  AuthorID
+	Content   string
+	CreatedAt time.Time
+}
+
+// Messages sharing a word stem with the question, best match first. The
+// question's words are OR-ed, because a chat answer rarely repeats every word
+// of the question. Only the given channels (and threads under them) are
+// searched, and never a member who opted out.
+func (q *Queries) SearchMessages(ctx context.Context, arg SearchMessagesParams) ([]SearchMessagesRow, error) {
+	rows, err := q.db.Query(ctx, searchMessages, arg.Question, arg.ChannelIds, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SearchMessagesRow
+	for rows.Next() {
+		var i SearchMessagesRow
+		if err := rows.Scan(
+			&i.MessageID,
+			&i.ChannelID,
+			&i.ReplyToID,
+			&i.AuthorID,
+			&i.Content,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -1,6 +1,6 @@
 # swecc-knowledge
 
-Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit, delete, opt-out and leave events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
+Stores messages from chosen Discord channels and answers members' recruiting questions from them. The service consumes the bot's message, edit, delete, opt-out and leave events from RabbitMQ and keeps eligible messages in the `knowledge.message` table. The bot's `/ask` command sends a question to this service, which searches the stored messages and has a model answer from what it found.
 
 A message is stored when all of these hold:
 
@@ -26,6 +26,38 @@ The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOL
 
 The requests travel through the same queue as messages and are applied in order, so a message sent before an opt-out cannot be stored after it. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
 
+## Asking
+
+`/ask question:<text>` in the bot calls `POST /ask` here. What happens to a question:
+
+1. The limits below are checked and the question is counted.
+2. Stored messages are searched by word stem, with the question's words OR-ed. Each match brings the message it replies to and the conversation around it (same channel, up to 15 minutes before and an hour after), because a chat answer such as "9 days for me" rarely repeats the question's words. At most 16 messages go to the model.
+3. The prompt numbers the messages and replaces each author with a letter. It is sent to the ai service (`POST /knowledge/answer`), which holds the model key. `KNOWLEDGE_MODEL` on the ai service picks the model; unset, it is the bot chat's model.
+4. The reply is dropped if it cites a number it was not given or cites nothing. Otherwise it goes back to the bot with the messages it cites.
+
+The bot posts the question in the channel and the answer in a thread under it, with links to the cited messages. Refusals, limits and "no notes on that" go to the asking member only.
+
+What keeps this safe:
+
+| Rule | Where it is enforced |
+|---|---|
+| Nothing by a member who opted out reaches an answer | Opt-out removes their messages, and the search queries also exclude them. Search reads the live table; nothing is cached or indexed elsewhere. |
+| An answer never shows what its readers could not already read | The bot sends the channels every verified member can read, and only those and their threads are searched. |
+| Answers do not name members | The model sees authors as letters and is told not to write names. |
+| Verified members in the server only | The bot. |
+| One question per member per `KNOWLEDGE_ASK_COOLDOWN_SECONDS` (default 60), `KNOWLEDGE_ASK_MEMBER_DAILY` per member (20) and `KNOWLEDGE_ASK_SERVER_DAILY` for everyone (300) in any 24 hours | Here, from the `knowledge.ask` table, which holds who asked and when and is emptied after a day. A bot restart does not reset it. |
+| Questions up to `KNOWLEDGE_ASK_MAX_QUESTION` characters (300), answers up to 1,500 | Here; the bot also limits the option. |
+| No pings | The bot sends with mentions disabled. |
+| The question and answer are not logged | Here and on the ai service's `/knowledge/answer`. The log line has the asker, the outcome and the time taken. |
+
+A question that fails because the model did not give a usable answer is not counted against the member.
+
+`/ask` has no login of its own, like the other services' internal routes. Port 8012 must stay reachable only from the services' network.
+
+Private threads under a searchable channel are searched too, because a stored message records its parent channel and not whether its thread is private. Do not list a channel in `KNOWLEDGE_CHANNEL_IDS` if its private threads must stay out of answers.
+
+`make evals a='ask --models ...'` measures answer quality through this whole path; see `evals/README.md`.
+
 ## Layout
 
 The service is one Go program. Go 1.26 or newer is the only thing to install.
@@ -33,6 +65,8 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 | File | What it holds |
 |---|---|
 | `main.go` | Command line: `serve` (default), `migrate`, `admin`, `health` |
+| `search.go` | Finding the messages for a question, and the ask limits |
+| `ask.go`, `ask_http.go` | The prompt, the checks on the model's reply, `POST /ask` and the call to the ai service |
 | `settings.go` | Environment variables |
 | `events.go` | The six event types and strict parsing of what the bot sends |
 | `policy.go` | The rules above |

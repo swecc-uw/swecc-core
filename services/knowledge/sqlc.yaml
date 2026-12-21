@@ -32,3 +32,5 @@ sql:
             go_type: {type: AuthorID}
           - column: knowledge.opt_out.author_id
             go_type: {type: AuthorID}
+          - column: knowledge.ask.asker_id
+            go_type: {type: AuthorID}

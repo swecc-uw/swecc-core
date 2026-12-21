@@ -17,6 +17,10 @@ type Settings struct {
 	DatabaseURL string
 	AMQPURL     string
 	Policy      CapturePolicy
+	AIURL       string
+	AskLimits   AskLimits
+	// Longest question accepted, in characters.
+	MaxQuestionRunes int
 }
 
 func env(key, fallback string) string {
@@ -62,6 +66,20 @@ func LoadSettings() (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
+	ask := map[string]int{
+		"KNOWLEDGE_ASK_COOLDOWN_SECONDS": 60,
+		"KNOWLEDGE_ASK_MEMBER_DAILY":     20,
+		"KNOWLEDGE_ASK_SERVER_DAILY":     300,
+		"KNOWLEDGE_ASK_MAX_QUESTION":     300,
+	}
+	for key, fallback := range ask {
+		if ask[key], err = envInt(key, fallback); err != nil {
+			return Settings{}, err
+		}
+		if ask[key] < 1 {
+			return Settings{}, fmt.Errorf("%s: must be at least 1", key)
+		}
+	}
 	database := url.URL{
 		Scheme: "postgres",
 		User:   url.UserPassword(env("DB_USER", "swecc"), env("DB_PASSWORD", "swecc_dev_password")),
@@ -80,5 +98,12 @@ func LoadSettings() (Settings, error) {
 			MinimumMembership: time.Duration(membershipDays) * 24 * time.Hour,
 			OptInWait:         time.Duration(optInHours) * time.Hour,
 		},
+		AIURL: strings.TrimRight(env("AI_API_URL", "http://ai:8008"), "/"),
+		AskLimits: AskLimits{
+			Cooldown:    time.Duration(ask["KNOWLEDGE_ASK_COOLDOWN_SECONDS"]) * time.Second,
+			MemberDaily: ask["KNOWLEDGE_ASK_MEMBER_DAILY"],
+			ServerDaily: ask["KNOWLEDGE_ASK_SERVER_DAILY"],
+		},
+		MaxQuestionRunes: ask["KNOWLEDGE_ASK_MAX_QUESTION"],
 	}, nil
 }
