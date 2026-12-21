@@ -695,3 +695,54 @@ class TestLifespan:
 
         # Assert
         mock_shutdown.assert_called_once()
+
+
+class TestKnowledgeAnswer:
+    """POST /knowledge/answer, called by the knowledge service for /ask."""
+
+    def test_returns_the_model_reply(self, client):
+        model = MagicMock()
+        model.model_name = "test/model"
+        model.prompt_model = AsyncMock(return_value="A member reported 9 days [2].")
+        with patch("app.main.knowledge_client", model):
+            response = client.post(
+                "/knowledge/answer", json={"system": "the rules", "prompt": "the messages"}
+            )
+
+        assert response.status_code == APIStatus.HTTP_200_OK
+        assert response.json() == {"answer": "A member reported 9 days [2]."}
+        model.prompt_model.assert_awaited_once_with("the messages", "the rules")
+
+    def test_never_logs_the_prompt_or_the_reply(self, client, caplog):
+        model = MagicMock()
+        model.model_name = "test/model"
+        model.prompt_model = AsyncMock(return_value="reply-text-from-members")
+        with patch("app.main.knowledge_client", model), caplog.at_level("DEBUG"):
+            client.post(
+                "/knowledge/answer", json={"system": "the rules", "prompt": "member-message-text"}
+            )
+
+        assert "member-message-text" not in caplog.text
+        assert "reply-text-from-members" not in caplog.text
+
+    def test_a_model_failure_is_a_502_without_the_content(self, client, caplog):
+        model = MagicMock()
+        model.prompt_model = AsyncMock(side_effect=RuntimeError("member-message-text"))
+        with patch("app.main.knowledge_client", model), caplog.at_level("DEBUG"):
+            response = client.post(
+                "/knowledge/answer", json={"system": "the rules", "prompt": "member-message-text"}
+            )
+
+        assert response.status_code == APIStatus.HTTP_502_BAD_GATEWAY
+        assert response.json() == {"error": "The model did not answer."}
+        assert "member-message-text" not in caplog.text
+
+    def test_uses_its_own_model_at_a_low_temperature(self, monkeypatch):
+        from app.llm.openrouter import OpenRouter
+
+        monkeypatch.setenv("OPENROUTER_MODEL", "chat/model")
+        assert OpenRouter().model_name == "chat/model"
+        assert OpenRouter().temperature == 0.7
+        pinned = OpenRouter(model_name="knowledge/model", temperature=0.2)
+        assert pinned.model_name == "knowledge/model"
+        assert pinned.temperature == 0.2
