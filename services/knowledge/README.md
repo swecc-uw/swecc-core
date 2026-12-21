@@ -86,7 +86,7 @@ A question that fails because the model did not give a usable answer is not coun
 
 `/ask` has no login of its own, like the other services' internal routes. Port 8012 must stay reachable only from the services' network.
 
-Private threads under a searchable channel are searched too, because a stored message records its parent channel and not whether its thread is private. Do not list a channel in `KNOWLEDGE_CHANNEL_IDS` if its private threads must stay out of answers.
+Private threads are never searched, because neither capture nor backfill stores their messages. That holds for a private thread under a searchable channel too.
 
 `make evals a='ask --models ...'` measures answer quality through this whole path; see `evals/README.md`.
 
