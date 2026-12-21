@@ -22,6 +22,7 @@ class BotContext:
             os.getenv("KNOWLEDGE_COMMAND_COOLDOWN_SECONDS", "600")
         )
         self.knowledge_opt_in_wait_hours = int(os.getenv("KNOWLEDGE_OPT_IN_WAIT_HOURS", "24"))
+        self.knowledge_url = os.getenv("KNOWLEDGE_URL", "http://swecc-knowledge:8012")
 
         self.prefix = os.getenv("PREFIX_COMMAND")
         self.badwords = [

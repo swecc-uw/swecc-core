@@ -10,13 +10,15 @@ import (
 type Verdict string
 
 const (
-	Eligible          Verdict = "eligible"
-	ChannelNotWatched Verdict = "channel_not_watched"
-	AuthorIsBot       Verdict = "author_is_bot"
-	AuthorNotVerified Verdict = "author_not_verified"
-	AuthorTooNew      Verdict = "author_too_new"
-	EmptyContent      Verdict = "empty_content"
-	AuthorOptedOut    Verdict = "author_opted_out"
+	Eligible             Verdict = "eligible"
+	ChannelNotWatched    Verdict = "channel_not_watched"
+	AuthorIsBot          Verdict = "author_is_bot"
+	AuthorNotVerified    Verdict = "author_not_verified"
+	AuthorTooNew         Verdict = "author_too_new"
+	EmptyContent         Verdict = "empty_content"
+	AuthorOptedOut       Verdict = "author_opted_out"
+	PostedBeforePurge    Verdict = "posted_before_author_left_or_opted_out"
+	RemovedBeforeArrival Verdict = "deleted_or_edited_before_arrival"
 )
 
 type CapturePolicy struct {
@@ -25,11 +27,11 @@ type CapturePolicy struct {
 	OptInWait         time.Duration
 }
 
-// Judge decides from the event alone. Whether the author has opted out is
-// checked afterwards, against the database.
+// Judge decides from the event alone. The last three verdicts come
+// afterwards, from what the database remembers.
 func (p CapturePolicy) Judge(event MessageCreated) Verdict {
 	switch {
-	case !p.watches(event):
+	case !p.Watches(event.ChannelID, event.ParentChannelID):
 		return ChannelNotWatched
 	case event.AuthorIsBot:
 		return AuthorIsBot
@@ -43,14 +45,16 @@ func (p CapturePolicy) Judge(event MessageCreated) Verdict {
 	return Eligible
 }
 
-func (p CapturePolicy) watches(event MessageCreated) bool {
-	if _, watched := p.WatchedChannels[event.ChannelID]; watched {
+// Watches reports whether a channel is watched itself or is a thread of a
+// watched channel.
+func (p CapturePolicy) Watches(channel db.ChannelID, parent *db.ChannelID) bool {
+	if _, watched := p.WatchedChannels[channel]; watched {
 		return true
 	}
-	if event.ParentChannelID == nil {
+	if parent == nil {
 		return false
 	}
-	_, watched := p.WatchedChannels[*event.ParentChannelID]
+	_, watched := p.WatchedChannels[*parent]
 	return watched
 }
 

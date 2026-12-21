@@ -10,6 +10,39 @@ import (
 	"time"
 )
 
+const backfillProgress = `-- name: BackfillProgress :many
+SELECT channel_id, parent_channel_id, start_message_id, last_message_id, updated_at FROM knowledge.backfill_progress
+WHERE channel_id = $1 OR parent_channel_id = $1
+ORDER BY channel_id
+`
+
+// A channel's own row and the rows of the threads under it.
+func (q *Queries) BackfillProgress(ctx context.Context, channelID ChannelID) ([]KnowledgeBackfillProgress, error) {
+	rows, err := q.db.Query(ctx, backfillProgress, channelID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KnowledgeBackfillProgress
+	for rows.Next() {
+		var i KnowledgeBackfillProgress
+		if err := rows.Scan(
+			&i.ChannelID,
+			&i.ParentChannelID,
+			&i.StartMessageID,
+			&i.LastMessageID,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const channelStats = `-- name: ChannelStats :many
 SELECT coalesce(parent_channel_id, channel_id)::bigint AS channel_id,
        count(*)                                        AS messages,
@@ -53,6 +86,18 @@ func (q *Queries) ChannelStats(ctx context.Context) ([]ChannelStatsRow, error) {
 	return items, nil
 }
 
+const countChannelMessages = `-- name: CountChannelMessages :one
+SELECT count(*) FROM knowledge.message
+WHERE channel_id = $1 OR parent_channel_id = $1
+`
+
+func (q *Queries) CountChannelMessages(ctx context.Context, channelID ChannelID) (int64, error) {
+	row := q.db.QueryRow(ctx, countChannelMessages, channelID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteMessage = `-- name: DeleteMessage :execrows
 DELETE FROM knowledge.message WHERE message_id = $1
 `
@@ -71,6 +116,24 @@ DELETE FROM knowledge.message WHERE author_id = $1
 
 func (q *Queries) DeleteMessagesByAuthor(ctx context.Context, authorID AuthorID) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteMessagesByAuthor, authorID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteMessagesByAuthorThrough = `-- name: DeleteMessagesByAuthorThrough :execrows
+DELETE FROM knowledge.message
+WHERE author_id = $1 AND created_at <= $2::timestamptz
+`
+
+type DeleteMessagesByAuthorThroughParams struct {
+	AuthorID AuthorID
+	Through  time.Time
+}
+
+func (q *Queries) DeleteMessagesByAuthorThrough(ctx context.Context, arg DeleteMessagesByAuthorThroughParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMessagesByAuthorThrough, arg.AuthorID, arg.Through)
 	if err != nil {
 		return 0, err
 	}
@@ -105,6 +168,24 @@ func (q *Queries) EditMessage(ctx context.Context, arg EditMessageParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const forgetMemberPurgesBefore = `-- name: ForgetMemberPurgesBefore :exec
+DELETE FROM knowledge.member_purge WHERE recorded_at < $1 AND NOT keep
+`
+
+func (q *Queries) ForgetMemberPurgesBefore(ctx context.Context, recordedAt time.Time) error {
+	_, err := q.db.Exec(ctx, forgetMemberPurgesBefore, recordedAt)
+	return err
+}
+
+const forgetWithheldMessagesBefore = `-- name: ForgetWithheldMessagesBefore :exec
+DELETE FROM knowledge.withheld_message WHERE recorded_at < $1
+`
+
+func (q *Queries) ForgetWithheldMessagesBefore(ctx context.Context, recordedAt time.Time) error {
+	_, err := q.db.Exec(ctx, forgetWithheldMessagesBefore, recordedAt)
+	return err
 }
 
 const getMessage = `-- name: GetMessage :one
@@ -199,6 +280,27 @@ func (q *Queries) ListOptOuts(ctx context.Context) ([]KnowledgeOptOut, error) {
 	return items, nil
 }
 
+const lockMember = `-- name: LockMember :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.member', $1::bigint))
+`
+
+// The member lock and the message lock are held until the transaction ends.
+// Storing a message takes both, a removal takes the one for what it removes,
+// so a removal cannot land between the checks below and the insert.
+func (q *Queries) LockMember(ctx context.Context, authorID int64) error {
+	_, err := q.db.Exec(ctx, lockMember, authorID)
+	return err
+}
+
+const lockMessage = `-- name: LockMessage :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.message', $1::bigint))
+`
+
+func (q *Queries) LockMessage(ctx context.Context, messageID int64) error {
+	_, err := q.db.Exec(ctx, lockMessage, messageID)
+	return err
+}
+
 const lockOptOut = `-- name: LockOptOut :one
 SELECT opted_out_at FROM knowledge.opt_out WHERE author_id = $1 FOR UPDATE
 `
@@ -208,6 +310,24 @@ func (q *Queries) LockOptOut(ctx context.Context, authorID AuthorID) (time.Time,
 	var opted_out_at time.Time
 	err := row.Scan(&opted_out_at)
 	return opted_out_at, err
+}
+
+const purgedSince = `-- name: PurgedSince :one
+SELECT EXISTS (SELECT 1 FROM knowledge.member_purge
+               WHERE author_id = $1 AND purged_through >= $2::timestamptz)
+`
+
+type PurgedSinceParams struct {
+	AuthorID AuthorID
+	Since    time.Time
+}
+
+// True when the member left or opted out at or after the given time.
+func (q *Queries) PurgedSince(ctx context.Context, arg PurgedSinceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, purgedSince, arg.AuthorID, arg.Since)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const recentMessages = `-- name: RecentMessages :many
@@ -269,5 +389,93 @@ type RecordOptOutParams struct {
 
 func (q *Queries) RecordOptOut(ctx context.Context, arg RecordOptOutParams) error {
 	_, err := q.db.Exec(ctx, recordOptOut, arg.AuthorID, arg.OptedOutAt)
+	return err
+}
+
+const rememberMemberPurge = `-- name: RememberMemberPurge :exec
+INSERT INTO knowledge.member_purge (author_id, purged_through, keep)
+VALUES ($1, $2, $3)
+ON CONFLICT (author_id) DO UPDATE
+SET purged_through = GREATEST(knowledge.member_purge.purged_through, EXCLUDED.purged_through),
+    keep = knowledge.member_purge.keep OR EXCLUDED.keep,
+    recorded_at = now()
+`
+
+type RememberMemberPurgeParams struct {
+	AuthorID      AuthorID
+	PurgedThrough time.Time
+	Keep          bool
+}
+
+func (q *Queries) RememberMemberPurge(ctx context.Context, arg RememberMemberPurgeParams) error {
+	_, err := q.db.Exec(ctx, rememberMemberPurge, arg.AuthorID, arg.PurgedThrough, arg.Keep)
+	return err
+}
+
+const rememberWithheldMessage = `-- name: RememberWithheldMessage :exec
+INSERT INTO knowledge.withheld_message (message_id)
+VALUES ($1)
+ON CONFLICT (message_id) DO NOTHING
+`
+
+func (q *Queries) RememberWithheldMessage(ctx context.Context, messageID MessageID) error {
+	_, err := q.db.Exec(ctx, rememberWithheldMessage, messageID)
+	return err
+}
+
+const removalsCovering = `-- name: RemovalsCovering :one
+SELECT
+    EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = $1) AS opted_out,
+    EXISTS (SELECT 1 FROM knowledge.member_purge p
+            WHERE p.author_id = $1 AND p.purged_through >= $2::timestamptz) AS purged,
+    EXISTS (SELECT 1 FROM knowledge.withheld_message d WHERE d.message_id = $3) AS withheld
+`
+
+type RemovalsCoveringParams struct {
+	AuthorID  AuthorID
+	CreatedAt time.Time
+	MessageID MessageID
+}
+
+type RemovalsCoveringRow struct {
+	OptedOut bool
+	Purged   bool
+	Withheld bool
+}
+
+// Why a message must not be stored, if it must not.
+func (q *Queries) RemovalsCovering(ctx context.Context, arg RemovalsCoveringParams) (RemovalsCoveringRow, error) {
+	row := q.db.QueryRow(ctx, removalsCovering, arg.AuthorID, arg.CreatedAt, arg.MessageID)
+	var i RemovalsCoveringRow
+	err := row.Scan(&i.OptedOut, &i.Purged, &i.Withheld)
+	return i, err
+}
+
+const saveBackfillProgress = `-- name: SaveBackfillProgress :exec
+INSERT INTO knowledge.backfill_progress
+    (channel_id, parent_channel_id, start_message_id, last_message_id)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (channel_id) DO UPDATE
+SET parent_channel_id = EXCLUDED.parent_channel_id,
+    start_message_id  = EXCLUDED.start_message_id,
+    last_message_id   = EXCLUDED.last_message_id,
+    updated_at        = now()
+`
+
+type SaveBackfillProgressParams struct {
+	ChannelID       ChannelID
+	ParentChannelID *ChannelID
+	StartMessageID  MessageID
+	LastMessageID   MessageID
+}
+
+// The bot decides the range, so a newer checkpoint replaces the row.
+func (q *Queries) SaveBackfillProgress(ctx context.Context, arg SaveBackfillProgressParams) error {
+	_, err := q.db.Exec(ctx, saveBackfillProgress,
+		arg.ChannelID,
+		arg.ParentChannelID,
+		arg.StartMessageID,
+		arg.LastMessageID,
+	)
 	return err
 }

@@ -8,6 +8,21 @@ import (
 	"time"
 )
 
+type KnowledgeBackfillProgress struct {
+	ChannelID       ChannelID
+	ParentChannelID *ChannelID
+	StartMessageID  MessageID
+	LastMessageID   MessageID
+	UpdatedAt       time.Time
+}
+
+type KnowledgeMemberPurge struct {
+	AuthorID      AuthorID
+	PurgedThrough time.Time
+	RecordedAt    time.Time
+	Keep          bool
+}
+
 type KnowledgeMessage struct {
 	MessageID       MessageID
 	ChannelID       ChannelID
@@ -23,4 +38,9 @@ type KnowledgeMessage struct {
 type KnowledgeOptOut struct {
 	AuthorID   AuthorID
 	OptedOutAt time.Time
+}
+
+type KnowledgeWithheldMessage struct {
+	MessageID  MessageID
+	RecordedAt time.Time
 }

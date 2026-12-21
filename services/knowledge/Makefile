@@ -1,4 +1,4 @@
-.PHONY: help check lint format generate check-generated test infra run migrate migration admin
+.PHONY: help check lint format generate check-generated test verify-spec infra run migrate migration admin
 
 # Pinned so that everyone generates the same code. Set SQLC=sqlc to use an installed copy.
 SQLC ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
@@ -9,6 +9,7 @@ help:
 	@echo "make generate                   rebuild db/ from queries.sql and migrations/"
 	@echo "make check-generated            fail if db/ is out of date or a query does not match the tables"
 	@echo "make test                       go test (needs Postgres and RabbitMQ, see make infra)"
+	@echo "make verify-spec                model-check the capture protocol in spec/ (needs Java)"
 	@echo "make infra                      start Postgres and RabbitMQ from the root compose file"
 	@echo "make run                        apply migrations, then serve on port 8012"
 	@echo "make migrate                    apply migrations"
@@ -34,6 +35,9 @@ check-generated:
 
 test:
 	go test ./...
+
+verify-spec:
+	./spec/check.sh
 
 infra:
 	docker compose -f ../../docker-compose.yml up -d db rabbitmq

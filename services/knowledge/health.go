@@ -15,12 +15,13 @@ type Health struct {
 	WatchedChannels   int  `json:"watched_channels"`
 }
 
-func healthServer(consumer *Consumer, watchedChannels int) *http.Server {
+func healthServer(consumer *Consumer, policy CapturePolicy, store MessageStore) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(Health{consumer.Connected(), watchedChannels})
+		_ = json.NewEncoder(w).Encode(Health{consumer.Connected(), len(policy.WatchedChannels)})
 	})
+	mux.Handle("GET /backfill/progress", backfillProgressHandler(policy, store))
 	return &http.Server{Addr: healthAddress, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }
 
