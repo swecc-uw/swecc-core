@@ -65,6 +65,9 @@ func (c CaptureService) Handle(ctx context.Context, event Event) (Outcome, error
 	case MessageDeleted:
 		deleted, err := c.Store.Delete(ctx, e.MessageID)
 		return either(deleted, Deleted, DeleteIgnored), err
+	case ChannelDeleted:
+		removed, err := c.Store.DeleteChannel(ctx, e.ChannelID)
+		return Purged{PurgedWithChannel, removed}, err
 	case MemberOptedOut:
 		removed, err := c.Store.OptOut(ctx, e.AuthorID, e.RequestedAt)
 		return Purged{PurgedOptedOut, removed}, err
@@ -104,6 +107,7 @@ var insertOutcomes = map[InsertResult]Outcome{
 	AuthorHasOptedOut:           Skipped{AuthorOptedOut},
 	PostedBeforeAuthorWasPurged: Skipped{PostedBeforePurge},
 	MessageWithheld:             Skipped{RemovedBeforeArrival},
+	ChannelIsDeleted:            Skipped{InDeletedChannel},
 }
 
 func either(condition bool, yes, no Applied) Applied {

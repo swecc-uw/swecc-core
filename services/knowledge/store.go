@@ -45,6 +45,8 @@ func (s MessageStore) atomically(ctx context.Context, work func(*db.Queries) err
 // later time, but it cannot read a deleted message, and the policy turns away
 // what a member posted before they last joined. What an opt-out removed has
 // no such second guard, so that purge is remembered for good (forGood below).
+// Neither has what an admin removed: it is forgotten after a week by choice,
+// and a later backfill can store it again.
 const removalMemory = 7 * 24 * time.Hour
 
 // How long a member's purge is remembered.
@@ -63,13 +65,14 @@ const (
 	AuthorHasOptedOut
 	PostedBeforeAuthorWasPurged
 	MessageWithheld
+	ChannelIsDeleted
 )
 
 // InsertUnlessRemoved stores the message unless its author has opted out,
-// left or opted out after posting it, or the message was deleted or edited
-// before it arrived. The locks
-// keep such a removal from landing between the check and the insert, which
-// would leave the message behind.
+// left, opted out or was purged by an admin after posting it, the message was
+// deleted or edited before it arrived, or its channel or thread was deleted.
+// The locks keep such a removal from landing between the check and the insert,
+// which would leave the message behind.
 func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated) (InsertResult, error) {
 	var result InsertResult
 	err := s.atomically(ctx, func(queries *db.Queries) error {
@@ -79,10 +82,17 @@ func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated)
 		if err := queries.LockMessage(ctx, int64(e.MessageID)); err != nil {
 			return err
 		}
+		channels := channelsHolding(e)
+		for _, channel := range channels {
+			if err := queries.LockChannelShared(ctx, channel); err != nil {
+				return err
+			}
+		}
 		removals, err := queries.RemovalsCovering(ctx, db.RemovalsCoveringParams{
-			AuthorID:  e.AuthorID,
-			CreatedAt: e.CreatedAt,
-			MessageID: e.MessageID,
+			AuthorID:   e.AuthorID,
+			CreatedAt:  e.CreatedAt,
+			MessageID:  e.MessageID,
+			ChannelIds: channels,
 		})
 		switch {
 		case err != nil:
@@ -96,6 +106,9 @@ func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated)
 		case removals.Withheld:
 			result = MessageWithheld
 			return nil
+		case removals.ChannelDeleted:
+			result = ChannelIsDeleted
+			return nil
 		}
 		rows, err := queries.InsertMessage(ctx, insertParams(e))
 		result = AlreadyPresent
@@ -107,7 +120,8 @@ func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated)
 	return result, err
 }
 
-// Insert stores a message without any of those checks.
+// Insert stores a message without those checks, except that a deleted channel
+// still refuses it.
 func (s MessageStore) Insert(ctx context.Context, e MessageCreated) (bool, error) {
 	rows, err := s.queries.InsertMessage(ctx, insertParams(e))
 	return rows == 1, err
@@ -175,8 +189,20 @@ func (s MessageStore) Delete(ctx context.Context, id db.MessageID) (bool, error)
 	return rows == 1, err
 }
 
-func (s MessageStore) DeleteByAuthor(ctx context.Context, author db.AuthorID) (int64, error) {
-	return s.queries.DeleteMessagesByAuthor(ctx, author)
+// PurgeAuthor removes every stored message of the member and remembers that
+// nothing they posted up to `at` may be stored, so a message of theirs still
+// waiting in the queue is turned away. What they post later is not affected.
+func (s MessageStore) PurgeAuthor(ctx context.Context, author db.AuthorID, at time.Time) (int64, error) {
+	var removed int64
+	err := s.atomically(ctx, func(queries *db.Queries) error {
+		if err := s.purgeThrough(ctx, queries, author, at, forAWeek); err != nil {
+			return err
+		}
+		var err error
+		removed, err = queries.DeleteMessagesByAuthor(ctx, author)
+		return err
+	})
+	return removed, err
 }
 
 // Leave removes what the member posted up to the moment they left, and

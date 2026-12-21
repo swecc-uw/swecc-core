@@ -33,7 +33,7 @@ must_hold() {
 echo "One consumer: the database must end up exactly as publish order says."
 must_hold OneConsumer.cfg
 
-echo "Two consumers: a delete, opt-out or leave must still always win."
+echo "Two consumers: a delete, opt-out, leave or channel delete must still always win."
 must_hold TwoConsumers.cfg
 
 echo "Backfill, one consumer: history sent again long after must match publish order too."
@@ -51,6 +51,9 @@ if ! grep -q "Invariant RemovalsAlwaysWin is violated" "$work/forgetful.log"; th
     exit 1
 fi
 echo "Found, as expected: which is why the service keeps an opt-out purge for good."
+
+echo "Admin purge, two consumers: nothing posted before it may be stored after it."
+must_hold AdminPurge.cfg
 
 echo "Two consumers: TLC must find that publish order is not always kept."
 tlc TwoConsumersInOrder.cfg > "$work/order.log" || true

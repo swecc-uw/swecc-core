@@ -92,6 +92,9 @@ func TestPurgeAuthorNeedsConfirmationAndSparesOtherAuthors(t *testing.T) {
 
 	expect(t, "confirmed", admin(t, store, "purge-author", "4410", "--yes"), "deleted 2 messages")
 	expect(t, "other author kept", stored(t, store, 2) != nil, true)
+
+	capture := CaptureService{Policy: testSettings.Policy, Store: store}
+	expect[Outcome](t, "redelivered after the purge", handle(t, capture, created()), Skipped{PostedBeforePurge})
 }
 
 func TestOptOutsListsMembersAndWhenTheyOptedOut(t *testing.T) {

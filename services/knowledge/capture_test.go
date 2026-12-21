@@ -29,6 +29,17 @@ func TestIneligibleMessageIsSkippedAndNotStored(t *testing.T) {
 	expect(t, "stored", stored(t, capture.Store, messageID), nil)
 }
 
+func TestPrivateThreadMessageIsNotStoredButItsRemovalsStillApply(t *testing.T) {
+	capture := testCapture(t)
+	inPrivateThread := created(func(e *MessageCreated) {
+		e.ChannelID, e.ParentChannelID, e.InPrivateThread = 99001, new(watchedChannel), true
+	})
+	expect[Outcome](t, "outcome", handle(t, capture, inPrivateThread), Skipped{PrivateThread})
+	expect(t, "stored", stored(t, capture.Store, messageID), nil)
+	expect[Outcome](t, "edit", handle(t, capture, edited("9 days", 5)), EditIgnored)
+	expect[Outcome](t, "delete", handle(t, capture, deleted()), DeleteIgnored)
+}
+
 func TestRedeliveredMessageDoesNotUndoALaterEdit(t *testing.T) {
 	capture := testCapture(t)
 	handle(t, capture, created())
@@ -172,6 +183,22 @@ func TestAMessageThatArrivesAfterItsAuthorLeftIsNotStored(t *testing.T) {
 
 	afterRejoining := func(e *MessageCreated) { e.CreatedAt = hoursAfterPosting(2) }
 	expect[Outcome](t, "posted after rejoining", handle(t, capture, created(afterRejoining)), Stored)
+}
+
+func TestAMessageThatArrivesAfterAnAdminPurgeIsNotStored(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, created())
+	if _, err := capture.Store.PurgeAuthor(t.Context(), author, hoursAfterPosting(1)); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func(e *MessageCreated) { e.MessageID = 2 }
+	expect[Outcome](t, "waiting in the queue", handle(t, capture, created(waiting)), Skipped{PostedBeforePurge})
+	expect[Outcome](t, "redelivered", handle(t, capture, created()), Skipped{PostedBeforePurge})
+
+	postedLater := func(e *MessageCreated) { e.MessageID, e.CreatedAt = 3, hoursAfterPosting(2) }
+	expect[Outcome](t, "posted after the purge", handle(t, capture, created(postedLater)), Stored)
+	byOther := func(e *MessageCreated) { e.MessageID, e.AuthorID = 4, otherAuthor }
+	expect[Outcome](t, "another author", handle(t, capture, created(byOther)), Stored)
 }
 
 func TestAMessageFromBeforeAnOptOutIsNotStoredAfterTheOptIn(t *testing.T) {
