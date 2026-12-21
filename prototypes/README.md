@@ -36,7 +36,7 @@ RabbitMQ 3 on the same machine. The load is a burst of 21,500 events (creates, e
 | CPU while idle (ms per minute) | 85 | 8 | under 1 | 8 | 3 | under 1 | 26 |
 | `docker stop` (s) | 10.1 | 0.08 | 0.07 | 1.05 | 0.08 | 0.09 | 0.09 |
 | Clean image build (s, rough) | 15 | 25 | 115 | 16 | 38 | 180 | 64 |
-| Lines of service code | 607 | 620 | 568 | 1,014 | 703 | 668 | 956 |
+| Lines of service code | 607 | 620 | 568 | 984 | 703 | 668 | 956 |
 | Packages in the lock file | 41 | 15 | 261 | 3 system libraries | 9 | 109 | 19 |
 
 Notes on reading these:
