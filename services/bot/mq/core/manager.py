@@ -2,7 +2,8 @@ import asyncio
 import logging
 import os
 import urllib.parse
-from typing import Any, Callable, Coroutine, Dict, List, Optional
+from collections import deque
+from typing import Any, Callable, Coroutine, Deque, Dict, List, Optional
 
 import pika
 from discord.ext import commands
@@ -14,6 +15,9 @@ from .producer import AsyncRabbitProducer
 
 LOGGER = logging.getLogger(__name__)
 
+RETRY_DELAY_SECONDS = 1
+MAX_RETRY_DELAY_SECONDS = 30
+
 
 class RabbitMQManager:
 
@@ -24,6 +28,10 @@ class RabbitMQManager:
         self.callbacks: Dict[str, Dict[str, Any]] = {}
 
         self.producer_factories: Dict[str, Callable] = {}
+
+        # messages waiting to be published again, per producer
+        self.unsent: Dict[str, Deque[Callable[[], Coroutine]]] = {}
+        self.retry_tasks: Dict[str, asyncio.Task] = {}
 
     def set_context(self, client, bot_context):
         self.client = client
@@ -70,14 +78,30 @@ class RabbitMQManager:
         exchange_type=ExchangeType.topic,
         routing_key=None,
         needs_context=False,
+        confirm=False,
+        retry=False,
+        queue=None,
     ):
+        """
+        confirm: report a message as published only once RabbitMQ has acknowledged it
+        retry: keep trying in the background until a message is published. The caller still
+            gets the result of the first attempt. Kept in memory, so a bot restart loses it.
+        queue: durable queue that must be bound to routing_key before anything is published
+        """
+
         def decorator(func):
             producer_name = f"{func.__module__}.{func.__name__}"
 
             async def producer_factory(message, routing_key_override=None, properties=None):
                 loop = asyncio.get_event_loop()
                 producer = self.get_or_create_producer(
-                    producer_name, exchange, exchange_type, routing_key, loop=loop
+                    producer_name,
+                    exchange,
+                    exchange_type,
+                    routing_key,
+                    loop=loop,
+                    confirm=confirm,
+                    queue=queue,
                 )
 
                 if needs_context:
@@ -90,18 +114,58 @@ class RabbitMQManager:
 
                 actual_routing_key = routing_key_override or routing_key
 
-                return await producer.publish(
-                    processed_message,
-                    routing_key=actual_routing_key,
-                    properties=properties,
-                )
+                async def send():
+                    return await producer.publish(
+                        processed_message,
+                        routing_key=actual_routing_key,
+                        properties=properties,
+                    )
+
+                published = await send()
+                if retry and not published:
+                    self._retry_later(producer_name, send)
+                return published
 
             self.producer_factories[producer_name] = producer_factory
             return producer_factory
 
         return decorator
 
-    def get_or_create_producer(self, name, exchange, exchange_type, routing_key=None, loop=None):
+    def _retry_later(self, name, send):
+        self.unsent.setdefault(name, deque()).append(send)
+        LOGGER.warning(f"{name}: {len(self.unsent[name])} messages waiting to be published again")
+        task = self.retry_tasks.get(name)
+        if task is None or task.done():
+            self.retry_tasks[name] = asyncio.ensure_future(self._publish_unsent(name))
+
+    async def _publish_unsent(self, name):
+        unsent = self.unsent[name]
+        delay = RETRY_DELAY_SECONDS
+        while unsent:
+            await asyncio.sleep(delay)
+            while unsent:
+                try:
+                    published = await unsent[0]()
+                except Exception as e:
+                    LOGGER.error(f"{name}: retry failed: {str(e)}")
+                    published = False
+                if not published:
+                    delay = min(delay * 2, MAX_RETRY_DELAY_SECONDS)
+                    break
+                unsent.popleft()
+                delay = RETRY_DELAY_SECONDS
+        LOGGER.info(f"{name}: all waiting messages were published")
+
+    def get_or_create_producer(
+        self,
+        name,
+        exchange,
+        exchange_type,
+        routing_key=None,
+        loop=None,
+        confirm=False,
+        queue=None,
+    ):
         if name not in self.producers:
             producer = AsyncRabbitProducer(
                 amqp_url=self.default_amqp_url,
@@ -109,6 +173,8 @@ class RabbitMQManager:
                 exchange_type=exchange_type,
                 routing_key=routing_key,
                 loop=loop,
+                confirm=confirm,
+                queue=queue,
             )
             self.producers[name] = producer
 
@@ -191,6 +257,14 @@ class RabbitMQManager:
         self.consumers.clear()
 
     async def stop_producers(self):
+        for task in self.retry_tasks.values():
+            task.cancel()
+        self.retry_tasks.clear()
+        for name, unsent in self.unsent.items():
+            if unsent:
+                LOGGER.error(f"{name}: stopping with {len(unsent)} messages never published")
+        self.unsent.clear()
+
         LOGGER.info(f"Stopping {len(self.producers)} RabbitMQ producers")
         for name, producer in self.producers.items():
             LOGGER.info(f"Stopping producer: {name}")

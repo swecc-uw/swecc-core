@@ -27,6 +27,8 @@ The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOL
 
 The requests travel through the same queue as messages and are applied in order, so a message sent before an opt-out cannot be stored after it. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
 
+When RabbitMQ is unreachable, the bot keeps deletes and leaves in memory and sends them once it is back; restarting the bot before then loses them. An opt-out or opt-in is not kept: the member is told it was not recorded and can try again. The bot declares this service's queue too, so these events are held even if RabbitMQ restarts or this service has not started yet.
+
 ## Layout
 
 The service is one Go program. Go 1.26 or newer is the only thing to install.
