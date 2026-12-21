@@ -301,7 +301,7 @@ func TestAskOverHTTP(t *testing.T) {
 	model := &fakeModel{reply: "A member reported 9 days [2]."}
 	service := testAsk(t, model)
 	acmeThread(t, service.Store)
-	server := httptest.NewServer(httpServer(&Consumer{}, 1, service).Handler)
+	server := httptest.NewServer(httpServer(&Consumer{}, testSettings.Policy, service.Store, service).Handler)
 	defer server.Close()
 	post := func(body string) (int, string) {
 		response, err := http.Post(server.URL+"/ask", "application/json", strings.NewReader(body))

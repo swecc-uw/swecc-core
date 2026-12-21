@@ -9,7 +9,7 @@ import (
 	"github.com/swecc-uw/swecc-core/services/knowledge/db"
 )
 
-// Event is one message the bot published to swecc-bot-exchange.
+// Event is one message the bot published for this service.
 type Event interface {
 	Type() string
 	Subject() string
@@ -26,6 +26,9 @@ type MessageCreated struct {
 	AuthorJoinedAt  *time.Time
 	Content         string
 	CreatedAt       time.Time
+	// Backfilled marks a message read from channel history by a backfill.
+	// It is stored under the same rules as a live one.
+	Backfilled bool
 }
 
 type MessageEdited struct {
@@ -52,14 +55,31 @@ type MemberOptedIn struct {
 
 type MemberLeft struct {
 	AuthorID db.AuthorID
+	LeftAt   time.Time
 }
 
-func (MessageCreated) Type() string { return "message" }
-func (MessageEdited) Type() string  { return "message_edit" }
-func (MessageDeleted) Type() string { return "message_delete" }
-func (MemberOptedOut) Type() string { return "knowledge_opt_out" }
-func (MemberOptedIn) Type() string  { return "knowledge_opt_in" }
-func (MemberLeft) Type() string     { return "member_leave" }
+// BackfillCheckpoint follows the messages of one page of a backfill: the bot
+// has now sent every message of the channel or thread above StartMessageID
+// and up to LastMessageID.
+type BackfillCheckpoint struct {
+	ChannelID       db.ChannelID
+	ParentChannelID *db.ChannelID
+	StartMessageID  db.MessageID
+	LastMessageID   db.MessageID
+}
+
+func (e MessageCreated) Type() string {
+	if e.Backfilled {
+		return "message_backfill"
+	}
+	return "message"
+}
+func (MessageEdited) Type() string      { return "message_edit" }
+func (MessageDeleted) Type() string     { return "message_delete" }
+func (MemberOptedOut) Type() string     { return "knowledge_opt_out" }
+func (MemberOptedIn) Type() string      { return "knowledge_opt_in" }
+func (MemberLeft) Type() string         { return "member_leave" }
+func (BackfillCheckpoint) Type() string { return "knowledge_backfill_checkpoint" }
 
 func (e MessageCreated) Subject() string { return fmt.Sprintf("message %d", e.MessageID) }
 func (e MessageEdited) Subject() string  { return fmt.Sprintf("message %d", e.MessageID) }
@@ -67,6 +87,9 @@ func (e MessageDeleted) Subject() string { return fmt.Sprintf("message %d", e.Me
 func (e MemberOptedOut) Subject() string { return fmt.Sprintf("member %d", e.AuthorID) }
 func (e MemberOptedIn) Subject() string  { return fmt.Sprintf("member %d", e.AuthorID) }
 func (e MemberLeft) Subject() string     { return fmt.Sprintf("member %d", e.AuthorID) }
+func (e BackfillCheckpoint) Subject() string {
+	return fmt.Sprintf("channel %d", e.ChannelID)
+}
 
 // payload reads fields out of a JSON object and remembers every problem, so a
 // rejected event is logged with all of its faults and none of its content.
@@ -107,7 +130,7 @@ func ParseEvent(body []byte) (Event, error) {
 	}
 	var event Event
 	switch eventType := required[string](p, "event_type"); eventType {
-	case "message":
+	case "message", "message_backfill":
 		event = MessageCreated{
 			MessageID:       required[db.MessageID](p, "message_id"),
 			ChannelID:       required[db.ChannelID](p, "channel_id"),
@@ -119,6 +142,7 @@ func ParseEvent(body []byte) (Event, error) {
 			AuthorJoinedAt:  nullable[time.Time](p, "author_joined_at"),
 			Content:         required[string](p, "content"),
 			CreatedAt:       required[time.Time](p, "created_at"),
+			Backfilled:      eventType == "message_backfill",
 		}
 	case "message_edit":
 		event = MessageEdited{
@@ -143,7 +167,21 @@ func ParseEvent(body []byte) (Event, error) {
 			RequestedAt: required[time.Time](p, "requested_at"),
 		}
 	case "member_leave":
-		event = MemberLeft{AuthorID: required[db.AuthorID](p, "discord_id")}
+		event = MemberLeft{
+			AuthorID: required[db.AuthorID](p, "discord_id"),
+			LeftAt:   required[time.Time](p, "left_at"),
+		}
+	case "knowledge_backfill_checkpoint":
+		checkpoint := BackfillCheckpoint{
+			ChannelID:       required[db.ChannelID](p, "channel_id"),
+			ParentChannelID: nullable[db.ChannelID](p, "parent_channel_id"),
+			StartMessageID:  required[db.MessageID](p, "start_message_id"),
+			LastMessageID:   required[db.MessageID](p, "last_message_id"),
+		}
+		if len(p.problems) == 0 && checkpoint.LastMessageID <= checkpoint.StartMessageID {
+			p.problems = append(p.problems, errors.New("last_message_id: must be above start_message_id"))
+		}
+		event = checkpoint
 	default:
 		if len(p.problems) == 0 {
 			p.problems = append(p.problems, errors.New("event_type: not handled here"))

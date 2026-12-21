@@ -80,10 +80,12 @@ func createDatabaseIfMissing(ctx context.Context, name string) error {
 	return err
 }
 
-// emptyStore returns a store over the test database with its tables emptied.
+const emptyEveryTable = "TRUNCATE knowledge.message, knowledge.opt_out, knowledge.withheld_message, knowledge.member_purge, knowledge.backfill_progress, knowledge.ask"
+
+// emptyStore returns a store over the test database with every table emptied.
 func emptyStore(t *testing.T) MessageStore {
 	t.Helper()
-	if _, err := testPool.Exec(t.Context(), "TRUNCATE knowledge.message, knowledge.opt_out, knowledge.ask"); err != nil {
+	if _, err := testPool.Exec(t.Context(), emptyEveryTable); err != nil {
 		t.Fatal(err)
 	}
 	return NewMessageStore(testPool)

@@ -1,6 +1,6 @@
 # swecc-knowledge
 
-Stores messages from chosen Discord channels and answers members' recruiting questions from them. The service consumes the bot's message, edit, delete, opt-out and leave events from RabbitMQ and keeps eligible messages in the `knowledge.message` table. The bot's `/ask` command sends a question to this service, which searches the stored messages and has a model answer from what it found.
+Stores messages from chosen Discord channels and answers members' recruiting questions from them. The service consumes the bot's message, edit, delete, opt-out, leave and backfill events from RabbitMQ and keeps eligible messages in the `knowledge.message` table. The bot's `/ask` command sends a question to this service, which searches the stored messages and has a model answer from what it found.
 
 A message is stored when all of these hold:
 
@@ -24,7 +24,38 @@ When a member leaves the server, or is kicked or banned, their stored messages a
 
 The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOLDOWN_SECONDS` (default 600), and only for verified members in the server. That cooldown is held in the bot's memory and resets when the bot restarts; the opt-in wait is enforced here from the stored opt-out time.
 
-The requests travel through the same queue as messages and are applied in order, so a message sent before an opt-out cannot be stored after it. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
+The requests travel through the same queue as messages, and a removal always wins: a message is never stored after its own delete, after its author's opt-out or leave, or with the text from before an edit, even when events are redelivered or two copies of the service overlap and apply them out of order. For that the service remembers for a week which messages were deleted or edited before they arrived (`knowledge.withheld_message`, IDs only) and up to what time each member's posts were purged (`knowledge.member_purge`). A purge that came from an opt-out is kept for good, a member ID and a time, so that a later backfill cannot bring those messages back after the member opts in again. With two copies it may skip a message it could have stored, never the reverse, so one copy is still the normal deployment. [`spec/`](spec/README.md) has a TLA+ model of the protocol that proves this. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
+
+## Backfill
+
+Capture only sees messages posted while it is on. An officer fills in the history of a captured channel with the bot:
+
+| Command | What it does |
+|---|---|
+| `/knowledge backfill channel:#x` | Reads the channel and its public threads, oldest message first, and sends each message here. It is a dry run that only counts unless `dry_run` is set to false. |
+| `/knowledge backfill-status` | Progress of the running backfill, or the result of the last one |
+| `/knowledge backfill-stop` | Stops the running backfill after the page it is on |
+
+A backfilled message goes through the same rules as a live one, with the author's roles and join date as they are now. So messages from members who have left, lost the verified role or opted out are not stored, and a member who left and rejoined has only the messages since they rejoined stored. Private threads are not read. Sending a message twice changes nothing, because rows are keyed by message ID.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `after` | none | Only messages from this date on (`YYYY-MM-DD`, UTC) |
+| `limit` | 5000 | Most messages to read in one run |
+| `pace` | 1 | Seconds between requests to Discord. Each request returns at most 100 messages. |
+| `threads` | yes | Also read the channel's active and archived public threads |
+| `dry_run` | yes | Count what would be sent and send nothing |
+| `restart` | no | Ignore the saved position and read from the start |
+
+Only officers can run these, in the server, and one backfill runs at a time. The result is posted in the bot's admin channel with who started it.
+
+**Rate limits and failures.** discord.py waits out Discord's rate limits by itself, both per channel and global, and repeats the request. If a request still fails with a rate limit, a server error or a dropped connection, the bot waits 2, 4, 8, 16 and 32 seconds between further attempts and then ends the run as failed. Nothing is lost: run the command again and it continues.
+
+**Resuming.** After each page the bot sends a checkpoint behind that page's messages, and this service saves it in `knowledge.backfill_progress`, one row per channel and thread. Because events are applied in order, a saved checkpoint means the messages before it were handled. The next run asks `GET /backfill/progress?channel_id=ID` on port 8012 where each channel got to and continues from there, also after a bot restart. The bot finds the service at `KNOWLEDGE_URL` (default `http://swecc-knowledge:8012`). The answer holds IDs and counts only.
+
+Backfill events travel on their own exchange, `swecc-knowledge-exchange`, into the same queue as live events. The bot logs every body that passes through `swecc-bot-exchange`, so history sent there would be copied into its log.
+
+A message deleted between the bot reading its page and this service applying it is not stored, and neither is anything a member's opt-out or leave removed, however long ago; [`spec/`](spec/README.md) proves this with the rest of the protocol. A message that was never stored and is edited in the week before a backfill is skipped by that backfill, because the service cannot tell the copy from one with the old text; a run with `restart` after that week picks it up.
 
 ## Asking
 
@@ -68,13 +99,15 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 | `search.go` | Finding the messages for a question, and the ask limits |
 | `ask.go`, `ask_http.go` | The prompt, the checks on the model's reply, `POST /ask` and the call to the ai service |
 | `settings.go` | Environment variables |
-| `events.go` | The six event types and strict parsing of what the bot sends |
+| `events.go` | The event types and strict parsing of what the bot sends |
 | `policy.go` | The rules above |
 | `capture.go` | What each event does and the outcome that is logged |
+| `backfill.go` | `GET /backfill/progress`, which the bot reads before a backfill |
 | `consumer.go` | RabbitMQ: one event at a time, reconnects by itself |
 | `store.go` | Transactions around the generated queries |
 | `queries.sql`, `migrations/` | All SQL. `db/` is generated from them, see below |
 | `admin.go`, `health.go`, `migrate.go` | Admin commands, `/health`, migrations |
+| `spec/` | TLA+ model of the capture protocol, checked in CI |
 
 ## Commands
 
@@ -85,6 +118,7 @@ Run `make help` in this directory for the full list.
 | `make infra` | Start Postgres and RabbitMQ from the root compose file |
 | `make check` | Lint, generated-code check and tests |
 | `make format` | Apply gofmt |
+| `make verify-spec` | Model-check the capture protocol in `spec/` (needs Java) |
 | `make run` | Apply migrations, then serve on port 8012 |
 | `docker compose --profile knowledge up knowledge` | Run it in Docker from the repo root; a bare `docker compose up` leaves it out |
 | `make admin a='stats'` | Inspect or remove stored messages |

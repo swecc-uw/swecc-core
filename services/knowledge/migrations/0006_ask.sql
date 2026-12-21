@@ -1,6 +1,4 @@
 -- +goose Up
--- Numbered 0004 because 0003 is taken by the removals migration on the
--- knowledge-verify branch.
 -- Search matches on word stems, so "interviews" finds "interviewed". The index
 -- is over the stored text itself: removing a message removes it from search.
 CREATE INDEX ix_message_search ON knowledge.message USING gin (to_tsvector('english', content));

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,12 +121,16 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	publish := func(routingKey, body string) {
+	publishTo := func(exchange, routingKey, body string) {
 		t.Helper()
 		message := amqp.Publishing{Body: []byte(body)}
 		if err := channel.PublishWithContext(ctx, exchange, routingKey, false, false, message); err != nil {
 			t.Fatal(err)
 		}
+	}
+	publish := func(routingKey, body string) {
+		t.Helper()
+		publishTo(exchange, routingKey, body)
 	}
 	content := func(id db.MessageID) string {
 		if row := stored(t, store, id); row != nil {
@@ -142,10 +148,14 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	publish("discord.message.delete", botDelete)
 	eventually(t, "the delete", func() bool { return stored(t, store, messageID) == nil })
 
+	// A deleted message stays deleted even if it is delivered again.
+	another := strings.Replace(botMessage, fmt.Sprint(messageID), "1295550012399", 1)
 	publish("discord.message", botMessage)
-	eventually(t, "the message again", func() bool { return stored(t, store, messageID) != nil })
+	publish("discord.message", another)
+	eventually(t, "another message", func() bool { return stored(t, store, 1295550012399) != nil })
+	expect(t, "deleted message", stored(t, store, messageID), nil)
 	publish("discord.knowledge.opt_out", botOptOut)
-	eventually(t, "the opt-out purge", func() bool { return stored(t, store, messageID) == nil })
+	eventually(t, "the opt-out purge", func() bool { return stored(t, store, 1295550012399) == nil })
 
 	// The opted-out member posts again, then someone else does. Events are
 	// applied in order, so once the second is stored the first was skipped.
@@ -159,8 +169,20 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	eventually(t, "the other member's message", func() bool { return stored(t, store, 7) != nil })
 	expect(t, "opted-out member's message", stored(t, store, messageID), nil)
 
+	// A backfill arrives on its own exchange and lands in the same queue: the
+	// history message is stored, then the checkpoint behind it is saved.
+	fromHistory := strings.NewReplacer(`"message_id": 1295550012345`, `"message_id": 5`,
+		`"discord_id": 4410`, `"discord_id": 4401`).Replace(botBackfillMessage)
+	publishTo(backfillExchange, backfillKey, fromHistory)
+	publishTo(backfillExchange, backfillKey, botCheckpoint)
+	eventually(t, "the checkpoint", func() bool {
+		rows, err := store.BackfillProgress(ctx, watchedChannel)
+		return err == nil && len(rows) == 1 && rows[0].LastMessageID == messageID
+	})
+	expect(t, "history message", content(5), "got my invite 9 days after")
+
 	response := httptest.NewRecorder()
-	httpServer(consumer, len(testSettings.Policy.WatchedChannels), AskService{}).Handler.
+	httpServer(consumer, testSettings.Policy, store, AskService{}).Handler.
 		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 	var health Health
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {

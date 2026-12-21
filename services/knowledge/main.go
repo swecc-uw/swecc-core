@@ -18,7 +18,7 @@ import (
 
 const usage = `usage: knowledge [command]
 
-  serve            apply migrations, then consume events and answer /health and /ask (default)
+  serve            apply migrations, then consume events and answer /health, /ask and /backfill/progress (default)
   migrate          apply migrations and exit
   admin <command>  inspect or remove stored messages; "knowledge admin" lists the commands
   health           exit 0 when the running service answers /health`
@@ -92,7 +92,7 @@ func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 		MaxQuestionRunes: settings.MaxQuestionRunes,
 		Now:              time.Now,
 	}
-	server := httpServer(consumer, len(settings.Policy.WatchedChannels), ask)
+	server := httpServer(consumer, settings.Policy, store, ask)
 	go func() {
 		<-ctx.Done()
 		_ = server.Shutdown(context.Background())

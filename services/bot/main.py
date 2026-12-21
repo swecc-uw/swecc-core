@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from datetime import datetime, timezone
 
 import admin.filter as filter
 import aiohttp
@@ -50,7 +51,10 @@ async def on_ready():
 @client.event
 async def on_member_remove(member: discord.Member):
     if member.guild.id == bot_context.swecc_server:
-        await mq.producers.publish_member_leave_event(MemberLeaveEvent(discord_id=member.id))
+        left_at = datetime.now(timezone.utc).isoformat()
+        await mq.producers.publish_member_leave_event(
+            MemberLeaveEvent(discord_id=member.id, left_at=left_at)
+        )
         await bot_context.log(member, f"{member.display_name} ({member.id}) has left the server.")
 
 

@@ -63,7 +63,13 @@ def test_setup_registers_opt_out_and_opt_in_under_one_group(client):
     (group,) = client.tree.add_command.call_args.args
 
     assert group.name == "knowledge"
-    assert sorted(command.name for command in group.commands) == ["opt-in", "opt-out"]
+    assert sorted(command.name for command in group.commands) == [
+        "backfill",
+        "backfill-status",
+        "backfill-stop",
+        "opt-in",
+        "opt-out",
+    ]
 
 
 async def test_opt_out_publishes_the_callers_own_id_and_replies_privately(client, publish_opt_out):
@@ -159,8 +165,10 @@ def test_cooldown_forgets_members_whose_wait_has_ended(clock):
     assert list(cooldown._free_at) == [2]
 
 
-def test_leave_event_carries_the_member_id():
-    assert json.loads(json.dumps(MemberLeaveEvent(discord_id=MEMBER_ID).__dict__)) == {
+def test_leave_event_carries_the_member_id_and_time():
+    event = MemberLeaveEvent(discord_id=MEMBER_ID, left_at="2026-10-14T22:07:44+00:00")
+    assert json.loads(json.dumps(event.__dict__)) == {
         "discord_id": MEMBER_ID,
+        "left_at": "2026-10-14T22:07:44+00:00",
         "event_type": "member_leave",
     }

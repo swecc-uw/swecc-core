@@ -4,3 +4,5 @@ evals
 Makefile
 new-migration.sh
 sqlc.yaml
+spec
+testdata
