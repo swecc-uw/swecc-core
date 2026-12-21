@@ -6,6 +6,8 @@ from mq.events import (
     AttendanceEvent,
     ChannelSnapshot,
     CohortStatsUpdate,
+    KnowledgePreferenceEvent,
+    MemberLeaveEvent,
     MessageDeleteEvent,
     MessageEditEvent,
     MessageEvent,
@@ -34,6 +36,27 @@ async def publish_message_edit_event(event: MessageEditEvent):
 @mq.producer(routing_key="discord.message.delete")
 async def publish_message_delete_event(event: MessageDeleteEvent):
     logging.info(f"publishing delete event for message {event.message_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.knowledge.opt_out")
+async def publish_knowledge_opt_out_event(event: KnowledgePreferenceEvent):
+    logging.info(f"publishing knowledge opt-out for member {event.discord_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.knowledge.opt_in")
+async def publish_knowledge_opt_in_event(event: KnowledgePreferenceEvent):
+    logging.info(f"publishing knowledge opt-in for member {event.discord_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.member.leave")
+async def publish_member_leave_event(event: MemberLeaveEvent):
+    logging.info(f"publishing leave event for member {event.discord_id}")
 
     return json.dumps(event.__dict__)
 

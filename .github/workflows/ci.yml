@@ -23,7 +23,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
           cache: 'pip'
 
       - name: Resolve service directory (bench-* lives under services/bench/<sub>)
@@ -330,20 +330,31 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: services/knowledge/go.mod
+          cache-dependency-path: services/knowledge/go.sum
+
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Install dependencies
-        run: uv sync --frozen
+      - name: Test the eval harness
+        run: make test-evals
+
+      - name: Set up sqlc
+        uses: sqlc-dev/setup-sqlc@v4
+        with:
+          sqlc-version: '1.31.1'
 
       - name: Lint
-        run: uv run ruff check . && uv run ruff format --check .
+        run: make lint
 
-      - name: Type check
-        run: uv run ty check
+      - name: Check generated query code
+        run: make check-generated SQLC=sqlc
 
       - name: Run tests
-        run: uv run pytest -v
+        run: go test -race -v ./...
 
   build:
     name: Build Docker Images

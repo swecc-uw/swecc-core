@@ -4,12 +4,12 @@ Compares models on the job the bot will do later: answering a member's question 
 
 ## Run it
 
-From `services/knowledge`:
+The harness is Python and needs [uv](https://docs.astral.sh/uv/); it keeps its own environment in `evals/.venv` and shares nothing with the Go service. From `services/knowledge`:
 
 ```bash
 export OPENROUTER_API_KEY=...
-uv run python -m evals run --models anthropic/claude-haiku-5.5 openai/gpt-6-luna deepseek/deepseek-v4.1-flash-1214 --repeats 3
-uv run python -m evals report
+uv run --project evals python -m evals run --models anthropic/claude-haiku-5.5 openai/gpt-6-luna deepseek/deepseek-v4.1-flash-1214 --repeats 3
+uv run --project evals python -m evals report
 ```
 
 `run` saves every answer and timing to `evals/results/run.json` and prints the ranking. `report` grades the saved answers and writes `evals/results/report.html`. Grading happens at report time, so changing a rule or a case does not need another model run.
@@ -19,8 +19,8 @@ Every model runs with reasoning disabled. Models that refuse to disable it run a
 Two question sets ship with the harness. `cases.json` is the default. `cases-hard.json` has longer conversations with distractors, corrections, sarcasm and planted instructions. Pass `--cases` before the command to choose one, for both `run` and `report`:
 
 ```bash
-uv run python -m evals --cases evals/cases-hard.json run --models ... --out evals/results/hard.json
-uv run python -m evals --cases evals/cases-hard.json report evals/results/hard.json
+uv run --project evals python -m evals --cases evals/cases-hard.json run --models ... --out evals/results/hard.json
+uv run --project evals python -m evals --cases evals/cases-hard.json report evals/results/hard.json
 ```
 
 ## What is measured
@@ -50,4 +50,4 @@ The shipped cases are invented. Replace or extend them with real questions from 
 
 ## Tests
 
-`uv run pytest evals/tests` checks the harness itself without calling any model.
+`make test-evals` (or `uv run --project evals pytest evals/tests`) checks the harness itself without calling any model.

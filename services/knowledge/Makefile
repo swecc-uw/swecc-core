@@ -1,55 +1,60 @@
-.PHONY: help sync check lint format typecheck test infra run migrate migration check-migrations admin evals
+.PHONY: help check lint format generate check-generated test infra run migrate migration admin
+
+# Pinned so that everyone generates the same code. Set SQLC=sqlc to use an installed copy.
+SQLC ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
 help:
-	@echo "make sync                       install dependencies"
-	@echo "make check                      lint, type check, migration check and tests"
-	@echo "make lint | format | typecheck  ruff and ty"
-	@echo "make test                       pytest (needs Postgres and RabbitMQ, see make infra)"
+	@echo "make check                      lint, generated-code check and tests"
+	@echo "make lint | format              gofmt and go vet"
+	@echo "make generate                   rebuild db/ from queries.sql and migrations/"
+	@echo "make check-generated            fail if db/ is out of date or a query does not match the tables"
+	@echo "make test                       go test (needs Postgres and RabbitMQ, see make infra)"
 	@echo "make infra                      start Postgres and RabbitMQ from the root compose file"
-	@echo "make run                        migrate, then serve on port 8012"
+	@echo "make run                        apply migrations, then serve on port 8012"
 	@echo "make migrate                    apply migrations"
-	@echo "make migration m='add column'   generate a migration from model changes"
-	@echo "make check-migrations           fail if models and migrations disagree"
+	@echo "make migration m='add column'   start the next numbered migration file"
 	@echo "make admin a='stats'            inspect or remove stored messages"
-	@echo "make evals a='report'           model evals, see evals/README.md"
+	@echo "make evals a='report'           model evals (Python, needs uv), see evals/README.md"
+	@echo "make test-evals                 tests of the eval harness itself"
 
-sync:
-	uv sync
-
-check: lint typecheck check-migrations test
+check: lint check-generated test
 
 lint:
-	uv run ruff check .
-	uv run ruff format --check .
+	@unformatted=$$(gofmt -l .); if [ -n "$$unformatted" ]; then echo "gofmt needed: $$unformatted"; exit 1; fi
+	go vet ./...
 
 format:
-	uv run ruff check --fix .
-	uv run ruff format .
+	gofmt -w .
 
-typecheck:
-	uv run ty check
+generate:
+	$(SQLC) generate
+
+check-generated:
+	$(SQLC) diff
 
 test:
-	uv run pytest
+	go test ./...
 
 infra:
 	docker compose -f ../../docker-compose.yml up -d db rabbitmq
 
-run: migrate
-	uv run uvicorn app.main:build --factory --port 8012
+run:
+	go run .
 
 migrate:
-	uv run alembic upgrade head
+	go run . migrate
 
 migration:
 	@test -n "$(m)" || (echo "usage: make migration m='what changed'" && exit 1)
-	uv run alembic revision --autogenerate --rev-id $$(printf '%04d' $$(( $$(ls migrations/versions/*.py | wc -l) + 1 ))) -m "$(m)"
-
-check-migrations:
-	uv run alembic check
+	@./new-migration.sh "$(m)"
 
 admin:
-	uv run python -m app.admin $(a)
+	go run . admin $(a)
+
+.PHONY: evals test-evals
 
 evals:
-	uv run python -m evals $(a)
+	uv run --project evals python -m evals $(a)
+
+test-evals:
+	uv run --project evals pytest evals/tests

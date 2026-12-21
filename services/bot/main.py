@@ -8,6 +8,7 @@ import mq
 import mq.producers
 import slash_commands.admin as admin
 import slash_commands.auth as auth
+import slash_commands.knowledge as knowledge
 import slash_commands.misc as misc
 import slash_commands.reading as reading
 from APIs.GeminiAPI import GeminiAPI
@@ -15,7 +16,7 @@ from APIs.SweccAPI import SweccAPI
 from discord.ext import commands
 from dotenv import load_dotenv
 from mq.capture import build_delete_events, build_edit_event, build_message_event
-from mq.events import DiscordEventType, ReactionEvent
+from mq.events import DiscordEventType, MemberLeaveEvent, ReactionEvent
 from settings.context import BotContext
 from tasks.index import start_daily_tasks
 
@@ -48,6 +49,7 @@ async def on_ready():
 @client.event
 async def on_member_remove(member: discord.Member):
     if member.guild.id == bot_context.swecc_server:
+        await mq.producers.publish_member_leave_event(MemberLeaveEvent(discord_id=member.id))
         await bot_context.log(member, f"{member.display_name} ({member.id}) has left the server.")
 
 
@@ -157,6 +159,7 @@ misc.setup(client, bot_context)
 auth.setup(client, bot_context)
 admin.setup(client, bot_context)
 reading.setup(client, bot_context)
+knowledge.setup(client, bot_context)
 
 
 async def main():
