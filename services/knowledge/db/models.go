@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+type KnowledgeBackfillProgress struct {
+	ChannelID       ChannelID
+	ParentChannelID *ChannelID
+	StartMessageID  MessageID
+	LastMessageID   MessageID
+	UpdatedAt       time.Time
+}
+
 type KnowledgeMessage struct {
 	MessageID       MessageID
 	ChannelID       ChannelID

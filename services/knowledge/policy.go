@@ -29,7 +29,7 @@ type CapturePolicy struct {
 // checked afterwards, against the database.
 func (p CapturePolicy) Judge(event MessageCreated) Verdict {
 	switch {
-	case !p.watches(event):
+	case !p.Watches(event.ChannelID, event.ParentChannelID):
 		return ChannelNotWatched
 	case event.AuthorIsBot:
 		return AuthorIsBot
@@ -43,14 +43,16 @@ func (p CapturePolicy) Judge(event MessageCreated) Verdict {
 	return Eligible
 }
 
-func (p CapturePolicy) watches(event MessageCreated) bool {
-	if _, watched := p.WatchedChannels[event.ChannelID]; watched {
+// Watches reports whether a channel is watched itself or is a thread of a
+// watched channel.
+func (p CapturePolicy) Watches(channel db.ChannelID, parent *db.ChannelID) bool {
+	if _, watched := p.WatchedChannels[channel]; watched {
 		return true
 	}
-	if event.ParentChannelID == nil {
+	if parent == nil {
 		return false
 	}
-	_, watched := p.WatchedChannels[*event.ParentChannelID]
+	_, watched := p.WatchedChannels[*parent]
 	return watched
 }
 

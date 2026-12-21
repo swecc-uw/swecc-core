@@ -132,3 +132,22 @@ func (s MessageStore) Recent(ctx context.Context, channel *db.ChannelID, author 
 	}
 	return s.queries.RecentMessages(ctx, params)
 }
+
+func (s MessageStore) SaveBackfillProgress(ctx context.Context, e BackfillCheckpoint) error {
+	return s.queries.SaveBackfillProgress(ctx, db.SaveBackfillProgressParams{
+		ChannelID:       e.ChannelID,
+		ParentChannelID: e.ParentChannelID,
+		StartMessageID:  e.StartMessageID,
+		LastMessageID:   e.LastMessageID,
+	})
+}
+
+// BackfillProgress lists the rows of a channel and of the threads under it.
+func (s MessageStore) BackfillProgress(ctx context.Context, channel db.ChannelID) ([]db.KnowledgeBackfillProgress, error) {
+	return s.queries.BackfillProgress(ctx, channel)
+}
+
+// CountInChannel counts the stored messages of a channel and its threads.
+func (s MessageStore) CountInChannel(ctx context.Context, channel db.ChannelID) (int64, error) {
+	return s.queries.CountChannelMessages(ctx, channel)
+}

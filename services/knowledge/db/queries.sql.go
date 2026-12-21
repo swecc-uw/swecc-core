@@ -10,6 +10,39 @@ import (
 	"time"
 )
 
+const backfillProgress = `-- name: BackfillProgress :many
+SELECT channel_id, parent_channel_id, start_message_id, last_message_id, updated_at FROM knowledge.backfill_progress
+WHERE channel_id = $1 OR parent_channel_id = $1
+ORDER BY channel_id
+`
+
+// A channel's own row and the rows of the threads under it.
+func (q *Queries) BackfillProgress(ctx context.Context, channelID ChannelID) ([]KnowledgeBackfillProgress, error) {
+	rows, err := q.db.Query(ctx, backfillProgress, channelID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KnowledgeBackfillProgress
+	for rows.Next() {
+		var i KnowledgeBackfillProgress
+		if err := rows.Scan(
+			&i.ChannelID,
+			&i.ParentChannelID,
+			&i.StartMessageID,
+			&i.LastMessageID,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const channelStats = `-- name: ChannelStats :many
 SELECT coalesce(parent_channel_id, channel_id)::bigint AS channel_id,
        count(*)                                        AS messages,
@@ -51,6 +84,18 @@ func (q *Queries) ChannelStats(ctx context.Context) ([]ChannelStatsRow, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const countChannelMessages = `-- name: CountChannelMessages :one
+SELECT count(*) FROM knowledge.message
+WHERE channel_id = $1 OR parent_channel_id = $1
+`
+
+func (q *Queries) CountChannelMessages(ctx context.Context, channelID ChannelID) (int64, error) {
+	row := q.db.QueryRow(ctx, countChannelMessages, channelID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const deleteMessage = `-- name: DeleteMessage :execrows
@@ -269,5 +314,34 @@ type RecordOptOutParams struct {
 
 func (q *Queries) RecordOptOut(ctx context.Context, arg RecordOptOutParams) error {
 	_, err := q.db.Exec(ctx, recordOptOut, arg.AuthorID, arg.OptedOutAt)
+	return err
+}
+
+const saveBackfillProgress = `-- name: SaveBackfillProgress :exec
+INSERT INTO knowledge.backfill_progress
+    (channel_id, parent_channel_id, start_message_id, last_message_id)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (channel_id) DO UPDATE
+SET parent_channel_id = EXCLUDED.parent_channel_id,
+    start_message_id  = EXCLUDED.start_message_id,
+    last_message_id   = EXCLUDED.last_message_id,
+    updated_at        = now()
+`
+
+type SaveBackfillProgressParams struct {
+	ChannelID       ChannelID
+	ParentChannelID *ChannelID
+	StartMessageID  MessageID
+	LastMessageID   MessageID
+}
+
+// The bot decides the range, so a newer checkpoint replaces the row.
+func (q *Queries) SaveBackfillProgress(ctx context.Context, arg SaveBackfillProgressParams) error {
+	_, err := q.db.Exec(ctx, saveBackfillProgress,
+		arg.ChannelID,
+		arg.ParentChannelID,
+		arg.StartMessageID,
+		arg.LastMessageID,
+	)
 	return err
 }

@@ -57,3 +57,24 @@ SELECT EXISTS (SELECT 1 FROM knowledge.opt_out WHERE author_id = $1);
 
 -- name: ListOptOuts :many
 SELECT * FROM knowledge.opt_out ORDER BY opted_out_at DESC;
+
+-- The bot decides the range, so a newer checkpoint replaces the row.
+-- name: SaveBackfillProgress :exec
+INSERT INTO knowledge.backfill_progress
+    (channel_id, parent_channel_id, start_message_id, last_message_id)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (channel_id) DO UPDATE
+SET parent_channel_id = EXCLUDED.parent_channel_id,
+    start_message_id  = EXCLUDED.start_message_id,
+    last_message_id   = EXCLUDED.last_message_id,
+    updated_at        = now();
+
+-- A channel's own row and the rows of the threads under it.
+-- name: BackfillProgress :many
+SELECT * FROM knowledge.backfill_progress
+WHERE channel_id = $1 OR parent_channel_id = $1
+ORDER BY channel_id;
+
+-- name: CountChannelMessages :one
+SELECT count(*) FROM knowledge.message
+WHERE channel_id = $1 OR parent_channel_id = $1;
