@@ -46,11 +46,11 @@ async def test_streamed_chunks_become_one_answer_with_timings() -> None:
 
     assert completion.text == "Two members reported."
     assert (completion.first_token_seconds, completion.total_seconds) == (0.5, 1.0)
-    assert completion.reasoning == "capped"
+    assert completion.reasoning == "minimal"
     assert sent[0]["model"] == "vendor/model"
     assert sent[0]["temperature"] == 0.2
     assert sent[0]["max_tokens"] == 2000
-    assert sent[0]["reasoning"] == {"exclude": True, "max_tokens": 1000}
+    assert sent[0]["reasoning"] == {"exclude": True, "effort": "minimal"}
     assert sent[0]["messages"] == [
         {"role": "system", "content": "rules"},
         {"role": "user", "content": "question"},
@@ -78,10 +78,10 @@ async def test_a_reply_slower_than_the_ai_services_timeout_is_an_error(
         await provider(httpx.MockTransport(never)).complete(MODEL, PROMPT)
 
 
-def test_token_limits_and_timeout_match_the_ai_service() -> None:
+def test_token_limit_and_timeout_match_the_ai_service() -> None:
     source = (Path(__file__).parents[3] / "ai/app/llm/openrouter.py").read_text()
 
-    for name in ("COMPLETION_MAX_TOKENS", "REASONING_MAX_TOKENS", "REQUEST_TIMEOUT_SECONDS"):
+    for name in ("COMPLETION_MAX_TOKENS", "REQUEST_TIMEOUT_SECONDS"):
         assert f"\n{name} = {getattr(openrouter, name)}\n" in source
 
 

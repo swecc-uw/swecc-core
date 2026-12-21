@@ -5,9 +5,9 @@ from evals.prompt import Prompt
 
 ModelId = NewType("ModelId", str)
 
-# Every run now uses "capped", the token budget /ask sets. "off" and "minimal"
-# are kept so that runs saved before that can still be graded.
-type ReasoningUsed = Literal["off", "minimal", "capped"]
+# Every run now uses "minimal", like /ask. "off" is kept so that older saved
+# runs can still be graded.
+type ReasoningUsed = Literal["off", "minimal"]
 
 
 @dataclass(frozen=True)

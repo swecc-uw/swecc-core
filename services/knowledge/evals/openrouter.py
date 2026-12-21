@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 import httpx
 from evals.prompt import Prompt
-from evals.provider import Completion, ModelId, ProviderError
+from evals.provider import Completion, ModelId, ProviderError, ReasoningUsed
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -14,7 +14,7 @@ URL = "https://openrouter.ai/api/v1/chat/completions"
 # about /ask while these match.
 TEMPERATURE = 0.2
 COMPLETION_MAX_TOKENS = 2000
-REASONING_MAX_TOKENS = 1000
+REASONING_EFFORT: ReasoningUsed = "minimal"
 REQUEST_TIMEOUT_SECONDS = 45.0
 
 
@@ -67,7 +67,7 @@ class OpenRouter:
             text="".join(parts),
             first_token_seconds=first_token,
             total_seconds=self._clock() - started,
-            reasoning="capped",
+            reasoning=REASONING_EFFORT,
         )
 
 
@@ -77,7 +77,7 @@ def _body(model: ModelId, prompt: Prompt) -> dict[str, object]:
         "stream": True,
         "max_tokens": COMPLETION_MAX_TOKENS,
         "temperature": TEMPERATURE,
-        "reasoning": {"exclude": True, "max_tokens": REASONING_MAX_TOKENS},
+        "reasoning": {"exclude": True, "effort": REASONING_EFFORT},
         "messages": [
             {"role": "system", "content": prompt.system},
             {"role": "user", "content": prompt.user},
