@@ -27,13 +27,19 @@ type fakeModel struct {
 	calls  int
 	// during runs while the model is replying; it is given the call's number.
 	during func(call int)
+	// slow makes the reply never come, as from a model that hangs.
+	slow bool
 }
 
-func (f *fakeModel) Answer(_ context.Context, _ string, prompt string) (string, error) {
+func (f *fakeModel) Answer(ctx context.Context, _ string, prompt string) (string, error) {
 	f.calls++
 	f.prompt = prompt
 	if f.during != nil {
 		f.during(f.calls)
+	}
+	if f.slow {
+		<-ctx.Done()
+		return "", ctx.Err()
 	}
 	return f.reply, f.err
 }
@@ -73,6 +79,7 @@ func testAsk(t *testing.T, model *fakeModel) AskService {
 		Limits:           AskLimits{Cooldown: time.Minute, MemberDaily: 3, ServerDaily: 5},
 		Search:           defaultSearchLimits,
 		MaxQuestionRunes: 300,
+		Timeout:          time.Minute,
 		Now:              func() time.Time { return now },
 	}
 }
@@ -392,6 +399,56 @@ func TestTwoQuestionsSentTogetherCountOnce(t *testing.T) {
 		}
 	}
 	expect(t, "accepted", accepted, 1)
+}
+
+func TestQuestionsFromDifferentMembersSentTogetherKeepToTheServerLimit(t *testing.T) {
+	store := emptyStore(t)
+	limits := AskLimits{Cooldown: time.Minute, MemberDaily: 20, ServerDaily: 5}
+	refusals := make(chan AskRefusal, 40)
+	start := make(chan struct{})
+	for i := range cap(refusals) {
+		go func() {
+			<-start
+			refusal, _, err := store.ClaimAsk(context.Background(), db.AuthorID(1000+i), postedAt, limits)
+			if err != nil {
+				t.Error(err)
+			}
+			refusals <- refusal
+		}()
+	}
+	close(start)
+	allowed := 0
+	for range cap(refusals) {
+		if <-refusals == AskAllowed {
+			allowed++
+		}
+	}
+	expect(t, "allowed", allowed, limits.ServerDaily)
+}
+
+// The time limit covers both attempts together. The first is spent on
+// messages that change meanwhile, the second never ends.
+func TestQuestionThatTakesTooLongFailsAndIsNotCounted(t *testing.T) {
+	model := &fakeModel{reply: "A member reported 9 days [2]."}
+	service := testAsk(t, model)
+	service.Timeout = 300 * time.Millisecond
+	acmeThread(t, service.Store)
+	model.during = func(call int) {
+		if call == 1 {
+			if _, err := service.Store.Delete(t.Context(), 3); err != nil {
+				t.Error(err)
+			}
+		}
+		model.slow = call == 2
+	}
+	request := AskRequest{AskerID: asker, Question: "Acme?", ChannelIDs: []db.ChannelID{watchedChannel}}
+
+	_, err := service.Ask(t.Context(), request)
+
+	expect(t, "no answer", errors.Is(err, ErrNoAnswer), true)
+	expect(t, "calls", model.calls, 2)
+	model.during, model.slow = nil, false
+	expect(t, "asked again at once", ask(t, service, "Acme?").Status, Answered)
 }
 
 func TestAskOverHTTP(t *testing.T) {

@@ -356,13 +356,14 @@ func (q *Queries) ListOptOuts(ctx context.Context) ([]KnowledgeOptOut, error) {
 	return items, nil
 }
 
-const lockAsker = `-- name: LockAsker :exec
-SELECT pg_advisory_xact_lock(hashtextextended('knowledge.ask', 0) # $1::bigint)
+const lockAsks = `-- name: LockAsks :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.ask', 0))
 `
 
-// Serializes one member's questions, so two sent together cannot both pass the limits.
-func (q *Queries) LockAsker(ctx context.Context, askerID int64) error {
-	_, err := q.db.Exec(ctx, lockAsker, askerID)
+// Checks one question at a time, whoever asks: one limit is per member and one
+// is shared by everyone, and questions sent together must not both pass either.
+func (q *Queries) LockAsks(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockAsks)
 	return err
 }
 

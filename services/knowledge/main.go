@@ -71,6 +71,10 @@ func run(ctx context.Context, arguments []string) error {
 	return serve(ctx, settings, pool)
 }
 
+// askTimeout must stay below REQUEST_TIMEOUT_SECONDS (75) in the bot's
+// slash_commands/ask.py, so that the bot is still waiting when a question fails.
+const askTimeout = 70 * time.Second
+
 func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 	store := NewMessageStore(pool)
 	consumer := &Consumer{
@@ -90,6 +94,7 @@ func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 		Limits:           settings.AskLimits,
 		Search:           defaultSearchLimits,
 		MaxQuestionRunes: settings.MaxQuestionRunes,
+		Timeout:          askTimeout,
 		Now:              time.Now,
 	}
 	server := httpServer(consumer, settings.Policy, store, ask)

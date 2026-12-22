@@ -88,7 +88,9 @@ type AskService struct {
 	Limits           AskLimits
 	Search           SearchLimits
 	MaxQuestionRunes int
-	Now              func() time.Time
+	// Longest time spent on one question, including asking the model again.
+	Timeout time.Duration
+	Now     func() time.Time
 }
 
 // Ask answers one member's question from stored messages. It never logs or
@@ -115,7 +117,9 @@ func (a AskService) Ask(ctx context.Context, request AskRequest) (AskResponse, e
 		return AskResponse{Status: Limited, Limit: refusal, RetryAfterSeconds: seconds}, nil
 	}
 
-	response, err := a.answer(ctx, question, request.ChannelIDs)
+	answering, stop := context.WithTimeout(ctx, a.Timeout)
+	defer stop()
+	response, err := a.answer(answering, question, request.ChannelIDs)
 	if err != nil {
 		// The member did nothing wrong, so the failed attempt does not count.
 		// A fresh context: the caller's may be the reason for the failure.

@@ -18,7 +18,8 @@ DISCLAIMER = (
 MAX_QUESTION_LENGTH = 300
 MAX_MESSAGE_LENGTH = 2000
 MAX_THREAD_NAME_LENGTH = 90
-# The model call behind the knowledge service can take most of a minute.
+# The model call behind the knowledge service can take most of a minute. The
+# service gives up first, after askTimeout in its main.go.
 REQUEST_TIMEOUT_SECONDS = 75
 NO_MENTIONS = discord.AllowedMentions.none()
 

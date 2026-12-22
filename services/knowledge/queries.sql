@@ -105,9 +105,10 @@ WHERE m.message_id = ANY (sqlc.arg(message_ids)::bigint[])
        OR m.parent_channel_id = ANY (sqlc.arg(channel_ids)::bigint[]))
   AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id);
 
--- Serializes one member's questions, so two sent together cannot both pass the limits.
--- name: LockAsker :exec
-SELECT pg_advisory_xact_lock(hashtextextended('knowledge.ask', 0) # sqlc.arg(asker_id)::bigint);
+-- Checks one question at a time, whoever asks: one limit is per member and one
+-- is shared by everyone, and questions sent together must not both pass either.
+-- name: LockAsks :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.ask', 0));
 
 -- name: DeleteAsksBefore :exec
 DELETE FROM knowledge.ask WHERE asked_at < $1;
