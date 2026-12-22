@@ -60,7 +60,7 @@ A backfilled message goes through the same rules as a live one, with the author'
 
 Only officers can run these, in the server, and one backfill runs at a time. The result is posted in the bot's admin channel with who started it.
 
-**Rate limits and failures.** discord.py waits out Discord's rate limits by itself, both per channel and global, and repeats the request. If a request still fails with a rate limit, a server error or a dropped connection, the bot waits 2, 4, 8, 16 and 32 seconds between further attempts and then ends the run as failed. Nothing is lost: run the command again and it continues.
+**Rate limits and failures.** discord.py waits out Discord's rate limits by itself, both per channel and global, and repeats the request. If a request still fails with a rate limit, a server error or a dropped connection, the bot waits 2, 4, 8, 16 and 32 seconds between further attempts and then ends the run as failed. Nothing is lost: run the command again and it continues. A message counts as sent only once RabbitMQ confirms that it holds it, so a RabbitMQ restart during a run loses nothing either.
 
 **Resuming.** After each page the bot sends a checkpoint behind that page's messages, and this service saves it in `knowledge.backfill_progress`, one row per channel and thread. Because events are applied in order, a saved checkpoint means the messages before it were handled. The next run asks `GET /backfill/progress?channel_id=ID` on port 8012 where each channel got to and continues from there, also after a bot restart. The bot finds the service at `KNOWLEDGE_API_URL` (default `http://knowledge:8012`, the service's name on the Swarm network and in the compose file). The answer holds IDs and counts only.
 
