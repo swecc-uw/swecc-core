@@ -1,29 +1,25 @@
+import asyncio
+import json
 import logging
 import os
 import re
 from dataclasses import asdict, dataclass
-from time import sleep
 from typing import Optional
 
-import requests
+import aiohttp
 
 logging.basicConfig(
     level=logging.INFO, format="[%(asctime)s] [%(levelname)s] %(name)s: %(message)s"
 )
 
+FAILED_RESPONSE_MESSAGE = "Request failed. Please try again later."
 
-def _response_detail(response) -> str:
-    """Best-effort error text from an AI service response. Never raises."""
-    text = (getattr(response, "text", None) or "")[:500]
-    try:
-        body = response.json()
-    except ValueError:
-        return text
-    if not isinstance(body, dict):
-        return text or str(body)[:500]
-    if body.get("error"):
-        return str(body.get("error"))[:500]
-    return text or str(body)[:500]
+
+def _response_detail(body, text: str) -> str:
+    """Best-effort error text from an AI service response."""
+    if isinstance(body, dict) and body.get("error"):
+        return str(body["error"])[:500]
+    return text[:500]
 
 
 @dataclass(frozen=True)
@@ -63,7 +59,8 @@ class GeminiAPI:
         self.url = os.getenv("AI_API_URL", "http://ai:8008")
         self.config_key = "swecc-bot"
 
-        self.session = requests.Session()
+        # Per request. The AI service answers at once and runs the model in the background.
+        self.request_timeout = aiohttp.ClientTimeout(total=10)
 
         self.polling_interval = 0.5
         self.max_tries = 100  # 50s, past the OpenRouter client timeout
@@ -71,58 +68,63 @@ class GeminiAPI:
         self.welcome_message_key = "welcome_message"
         self.process_timeline_message_key = "process_timeline_message"
 
-    def initialize_config(self):
+    async def _request(self, session, method, url, payload=None):
+        """Return (status, parsed JSON or None, text). Raises if the service can't be reached."""
+        async with session.request(method, url, json=payload) as response:
+            text = await response.text(errors="replace")
+            try:
+                body = json.loads(text)
+            except ValueError:
+                body = None
+            return response.status, body, text
+
+    async def register_config(self, session, key, system_instruction) -> bool:
+        """Register the key's config. The AI service keeps an existing config unchanged."""
+        url = f"{self.url}/inference/{key}/config"
         data = {
             "max_context_length": self.max_context_length,
             "context_invalidation_time_seconds": self.context_invalidation_time_seconds,
-            "system_instruction": self.generate_system_instruction(),
+            "system_instruction": system_instruction,
         }
+        try:
+            status, body, text = await self._request(session, "POST", url, data)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            logging.error("Inference config request failed key=%s url=%s: %r", key, url, exc)
+            return False
 
-        with self.session.post(
-            f"{self.url}/inference/{self.config_key}/config", json=data
-        ) as response:
-            if response.status_code == 200:
-                logging.info("Configuration initialized successfully.")
-            else:
-                logging.error(f"Failed to initialize configuration: {response.text}")
+        if status != 200:
+            logging.error(
+                "Inference config rejected key=%s http_status=%s detail=%s",
+                key,
+                status,
+                _response_detail(body, text),
+            )
+            return False
+        return True
 
-    def initialize_welcome_message_config(self):
-        data = {
-            "max_context_length": self.max_context_length,
-            "context_invalidation_time_seconds": self.context_invalidation_time_seconds,
-            "system_instruction": "",
-        }
-
-        with self.session.post(
-            f"{self.url}/inference/{self.welcome_message_key}/config", json=data
-        ) as response:
-            if response.status_code == 200:
-                logging.info("Configuration initialized successfully.")
-            else:
-                logging.error(f"Failed to initialize configuration: {response.text}")
-
-    def initialize_process_timeline_message_config(self):
-        data = {
-            "max_context_length": self.max_context_length,
-            "context_invalidation_time_seconds": self.context_invalidation_time_seconds,
-            "system_instruction": (
-                "You are a stateless information extraction engine. "
-                "You have no personality. "
-                "You do not greet. "
-                "You do not explain. "
-                "You do not roleplay. "
-                "You only output extracted data or the exact phrase 'Not relevant'."
-            ),
-        }
-
-        with self.session.post(
-            f"{self.url}/inference/{self.process_timeline_message_key}/config",
-            json=data,
-        ) as response:
-            if response.status_code == 200:
-                logging.info("Configuration initialized successfully.")
-            else:
-                logging.error(f"Failed to initialize configuration: {response.text}")
+    async def run_inference(
+        self,
+        message,
+        metadata: Metadata,
+        key,
+        config_instruction,
+        needs_context=True,
+        system_instruction: Optional[str] = None,
+    ) -> str:
+        async with aiohttp.ClientSession(timeout=self.request_timeout) as session:
+            # The AI service holds configs in memory, so register before every completion.
+            # One registration at startup would be lost whenever that service restarts.
+            if not await self.register_config(session, key, config_instruction):
+                return FAILED_RESPONSE_MESSAGE
+            request_id = await self.request_completion(
+                session,
+                message,
+                metadata,
+                key,
+                needs_context=needs_context,
+                system_instruction=system_instruction,
+            )
+            return await self.poll_for_response(session, request_id)
 
     def generate_system_instruction(self):
         return f"{self.ROLE}\n{self.REPLY_INSTRUCTION}"
@@ -146,8 +148,9 @@ class GeminiAPI:
             response = response[:1997] + "..."
         return re.sub(self.BUTLER_MESSAGE_PREFIX, "", response, 1).strip()
 
-    def request_completion(
+    async def request_completion(
         self,
+        session,
         message,
         metadata: Metadata,
         key,
@@ -163,125 +166,110 @@ class GeminiAPI:
         if system_instruction:
             payload["system_instruction"] = system_instruction
         try:
-            response_cm = self.session.post(url, json=payload)
-        except requests.RequestException as exc:
-            logging.exception("Inference complete request failed key=%s url=%s: %s", key, url, exc)
+            status, body, text = await self._request(session, "POST", url, payload)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            logging.error("Inference complete request failed key=%s url=%s: %r", key, url, exc)
             return None
 
-        with response_cm as response:
-            if response.status_code == 202:
-                body = response.json()
-                logging.info("Inference accepted key=%s request_id=%s", key, body.get("request_id"))
-                return body["request_id"]
+        request_id = body.get("request_id") if isinstance(body, dict) else None
+        if status == 202 and request_id:
+            logging.info("Inference accepted key=%s request_id=%s", key, request_id)
+            return request_id
 
-            logging.error(
-                "Inference complete rejected key=%s url=%s http_status=%s detail=%s",
-                key,
-                url,
-                response.status_code,
-                _response_detail(response),
-            )
-            return None
+        logging.error(
+            "Inference complete rejected key=%s url=%s http_status=%s detail=%s",
+            key,
+            url,
+            status,
+            _response_detail(body, text),
+        )
+        return None
 
-    def poll_for_response(self, request_id):
-        failed_response_message = "Request failed. Please try again later."
+    async def poll_for_response(self, session, request_id):
         if not request_id:
             logging.error(
                 "Inference poll aborted: no request_id. "
                 "POST /inference/{key}/complete did not return 202."
             )
-            return failed_response_message
+            return FAILED_RESPONSE_MESSAGE
 
         last_status = None
         url = f"{self.url}/inference/status/{request_id}"
         for attempt in range(1, self.max_tries + 1):
             try:
-                response_cm = self.session.get(url)
-            except requests.RequestException as exc:
-                logging.exception(
-                    "Inference poll transport error request_id=%s attempt=%s/%s url=%s: %s",
+                http_status, body, text = await self._request(session, "GET", url)
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                logging.error(
+                    "Inference poll transport error request_id=%s attempt=%s/%s url=%s: %r",
                     request_id,
                     attempt,
                     self.max_tries,
                     url,
                     exc,
                 )
-                return failed_response_message
+                return FAILED_RESPONSE_MESSAGE
 
-            with response_cm as response:
-                if response.status_code != 200:
-                    # Model failures are returned as HTTP 500 with
-                    # {"status": "error", "error": "<upstream detail>"}.
-                    logging.error(
-                        "Inference status HTTP error request_id=%s attempt=%s/%s "
-                        "http_status=%s detail=%s",
-                        request_id,
-                        attempt,
-                        self.max_tries,
-                        response.status_code,
-                        _response_detail(response),
-                    )
-                    return failed_response_message
+            if http_status != 200 or not isinstance(body, dict):
+                # Model failures are returned as HTTP 500 with
+                # {"status": "error", "error": "<upstream detail>"}.
+                logging.error(
+                    "Inference status unusable request_id=%s attempt=%s/%s "
+                    "http_status=%s detail=%s",
+                    request_id,
+                    attempt,
+                    self.max_tries,
+                    http_status,
+                    _response_detail(body, text),
+                )
+                return FAILED_RESPONSE_MESSAGE
 
-                try:
-                    body = response.json()
-                except ValueError:
-                    logging.exception(
-                        "Inference status returned non-JSON request_id=%s attempt=%s/%s body=%s",
-                        request_id,
-                        attempt,
-                        self.max_tries,
-                        (response.text or "")[:500],
-                    )
-                    return failed_response_message
-
-                status = body.get("status")
-                last_status = status
-                if status == "success":
-                    response_data = body.get("result")
-                    logging.info("Inference success request_id=%s", request_id)
-                    if response_data:
-                        return self.clean_response(response_data)
-                    logging.error(
-                        "Inference success had empty result request_id=%s body=%s",
-                        request_id,
-                        body,
-                    )
-                    return failed_response_message
-                elif status == "pending":
-                    logging.info(
-                        "Inference pending request_id=%s attempt=%s/%s",
-                        request_id,
-                        attempt,
-                        self.max_tries,
-                    )
-                elif status == "error":
-                    logging.error(
-                        "Inference request error request_id=%s attempt=%s/%s error=%s",
-                        request_id,
-                        attempt,
-                        self.max_tries,
-                        body.get("error"),
-                    )
-                    return "Error occurred Please try again later."
-                elif status == "in_progress":
-                    logging.info(
-                        "Inference in progress request_id=%s attempt=%s/%s",
-                        request_id,
-                        attempt,
-                        self.max_tries,
-                    )
-                else:
-                    logging.error(
-                        "Unknown inference status request_id=%s attempt=%s/%s status=%s body=%s",
-                        request_id,
-                        attempt,
-                        self.max_tries,
-                        status,
-                        body,
-                    )
-                    return failed_response_message
-            sleep(self.polling_interval)
+            status = body.get("status")
+            last_status = status
+            if status == "success":
+                response_data = body.get("result")
+                logging.info("Inference success request_id=%s", request_id)
+                if response_data:
+                    return self.clean_response(response_data)
+                logging.error(
+                    "Inference success had empty result request_id=%s body=%s",
+                    request_id,
+                    body,
+                )
+                return FAILED_RESPONSE_MESSAGE
+            elif status == "pending":
+                logging.info(
+                    "Inference pending request_id=%s attempt=%s/%s",
+                    request_id,
+                    attempt,
+                    self.max_tries,
+                )
+            elif status == "error":
+                logging.error(
+                    "Inference request error request_id=%s attempt=%s/%s error=%s",
+                    request_id,
+                    attempt,
+                    self.max_tries,
+                    body.get("error"),
+                )
+                return "Error occurred Please try again later."
+            elif status == "in_progress":
+                logging.info(
+                    "Inference in progress request_id=%s attempt=%s/%s",
+                    request_id,
+                    attempt,
+                    self.max_tries,
+                )
+            else:
+                logging.error(
+                    "Unknown inference status request_id=%s attempt=%s/%s status=%s body=%s",
+                    request_id,
+                    attempt,
+                    self.max_tries,
+                    status,
+                    body,
+                )
+                return FAILED_RESPONSE_MESSAGE
+            await asyncio.sleep(self.polling_interval)
 
         logging.error(
             "Inference poll timed out request_id=%s attempts=%s interval_seconds=%s last_status=%s",
@@ -290,11 +278,9 @@ class GeminiAPI:
             self.polling_interval,
             last_status,
         )
-        return failed_response_message
+        return FAILED_RESPONSE_MESSAGE
 
     async def process_message_event(self, message):
-        # Idempotent, no problem calling multiple times
-        self.initialize_config()
         if message.author.bot or not self.prompt.lower() in message.content.lower():
             return
 
@@ -309,21 +295,18 @@ class GeminiAPI:
 
         cleaned_message = self.format_user_message(message)
 
-        request_id = self.request_completion(
+        response = await self.run_inference(
             cleaned_message,
             metadata,
             self.config_key,
+            self.generate_system_instruction(),
             system_instruction=self.policy_instruction(is_authorized),
         )
-
-        response = self.poll_for_response(request_id)
 
         await message.channel.send(response)
 
     async def get_welcome_message(self, username, discord_id):
-        self.initialize_welcome_message_config()
-
-        request_id = self.request_completion(
+        return await self.run_inference(
             f"""
             {self.ROLE}
 
@@ -338,18 +321,12 @@ class GeminiAPI:
             """,
             Metadata(),
             self.welcome_message_key,
+            "",
             needs_context=False,
         )
 
-        response = self.poll_for_response(request_id)
-        return response
-
     async def process_timeline_message(self, timeline, is_authorized, user):
-        if not getattr(self, "_process_timeline_message_config_initialized", False):
-            self.initialize_process_timeline_message_config()
-            self._process_timeline_message_config_initialized = True
-
-        request_id = self.request_completion(
+        return await self.run_inference(
             f"""
                 {self.ROLE}
 
@@ -384,8 +361,13 @@ class GeminiAPI:
                 author=str(user),
             ),
             key=self.process_timeline_message_key,
+            config_instruction=(
+                "You are a stateless information extraction engine. "
+                "You have no personality. "
+                "You do not greet. "
+                "You do not explain. "
+                "You do not roleplay. "
+                "You only output extracted data or the exact phrase 'Not relevant'."
+            ),
             needs_context=False,
         )
-
-        response = self.poll_for_response(request_id)
-        return response
