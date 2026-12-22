@@ -78,7 +78,7 @@ A backfilled message goes through the same rules as a live one, with the author'
 
 Only officers can run these, in the server, and one backfill runs at a time. The result is posted in the bot's admin channel with who started it.
 
-**Rate limits and failures.** discord.py waits out Discord's rate limits by itself, both per channel and global, and repeats the request. If a request still fails with a rate limit, a server error or a dropped connection, the bot waits 2, 4, 8, 16 and 32 seconds between further attempts and then ends the run as failed. Nothing is lost: run the command again and it continues.
+**Rate limits and failures.** discord.py waits out Discord's rate limits by itself, both per channel and global, and repeats the request. If a request still fails with a rate limit, a server error or a dropped connection, the bot waits 2, 4, 8, 16 and 32 seconds between further attempts and then ends the run as failed. Nothing is lost: run the command again and it continues. A message counts as sent only once RabbitMQ confirms that it holds it, so a RabbitMQ restart during a run loses nothing either.
 
 **Resuming.** After each page the bot sends a checkpoint behind that page's messages, and this service saves it in `knowledge.backfill_progress`, one row per channel and thread. Because events are applied in order, a saved checkpoint means the messages before it were handled. The next run asks `GET /backfill/progress?channel_id=ID` on port 8012 where each channel got to and continues from there, also after a bot restart. The bot finds the service at `KNOWLEDGE_API_URL` (default `http://knowledge:8012`, the service's name on the Swarm network and in the compose file). The answer holds IDs and counts only.
 
@@ -137,7 +137,7 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 | `channels.go` | What happens when a channel or thread is deleted |
 | `capture.go` | What each event does and the outcome that is logged |
 | `backfill.go` | `GET /backfill/progress`, which the bot reads before a backfill |
-| `consumer.go` | RabbitMQ: one event at a time, reconnects by itself |
+| `consumer.go` | RabbitMQ: one event at a time, reconnects by itself; drops an event whose data Postgres can never store |
 | `store.go` | Transactions around the generated queries |
 | `queries.sql`, `migrations/` | All SQL. `db/` is generated from them, see below |
 | `admin.go`, `health.go`, `migrate.go` | Admin commands, `/health`, migrations |

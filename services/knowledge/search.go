@@ -159,13 +159,13 @@ const (
 const askWindow = 24 * time.Hour
 
 // ClaimAsk counts one question against the limits, or says why it may not be
-// asked and how long until the member can try again. Questions from one member
-// are checked one at a time.
+// asked and how long until the member can try again. Questions are checked one
+// at a time; only this short transaction waits, not the answering.
 func (s MessageStore) ClaimAsk(ctx context.Context, asker db.AuthorID, now time.Time, limits AskLimits) (AskRefusal, time.Duration, error) {
 	refusal, wait := AskAllowed, time.Duration(0)
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		queries := s.queries.WithTx(tx)
-		if err := queries.LockAsker(ctx, int64(asker)); err != nil {
+		if err := queries.LockAsks(ctx); err != nil {
 			return err
 		}
 		if err := queries.DeleteAsksBefore(ctx, now.Add(-askWindow)); err != nil {

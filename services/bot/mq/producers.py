@@ -92,8 +92,15 @@ async def publish_member_leave_event(event: MemberLeaveEvent):
 
 # Backfilled history goes to its own exchange and is not logged here: every
 # body on swecc-bot-exchange is written to the bot's log. One producer carries
-# both event types, so a page's checkpoint cannot overtake its messages.
-@mq.producer(exchange="swecc-knowledge-exchange", routing_key="knowledge.backfill")
+# both event types, so a page's checkpoint cannot overtake its messages. Waiting
+# for confirmation keeps a RabbitMQ restart from losing part of a run that is
+# reported as sent; the run itself tries again, so retry stays off.
+@mq.producer(
+    exchange="swecc-knowledge-exchange",
+    routing_key="knowledge.backfill",
+    confirm=True,
+    queue=KNOWLEDGE_QUEUE,
+)
 async def publish_backfill_event(event: Union[MessageEvent, BackfillCheckpointEvent]):
     return json.dumps(event.__dict__)
 
