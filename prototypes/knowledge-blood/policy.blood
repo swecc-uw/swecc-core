@@ -1,0 +1,63 @@
+/// Which messages may be stored.
+namespace knowledge
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    Eligible,
+    ChannelNotWatched,
+    AuthorIsBot,
+    AuthorNotVerified,
+    AuthorTooNew,
+    EmptyContent,
+    AuthorOptedOut,
+}
+
+/// The words the Python service logs.
+pub fn Verdict.reason(v: Verdict) -> str {
+    match v {
+        .Eligible => "eligible",
+        .ChannelNotWatched => "channel_not_watched",
+        .AuthorIsBot => "author_is_bot",
+        .AuthorNotVerified => "author_not_verified",
+        .AuthorTooNew => "author_too_new",
+        .EmptyContent => "empty_content",
+        .AuthorOptedOut => "author_opted_out",
+    }
+}
+
+pub struct CapturePolicy {
+    pub watched_channels: Set<i64>,
+    pub minimum_membership: std.time.Duration,
+    pub opt_in_wait: std.time.Duration,
+}
+
+pub fn CapturePolicy.judge(p: CapturePolicy, event: MessageCreated) -> Verdict {
+    if !p.watches(event) {
+        .ChannelNotWatched
+    } else if event.author_is_bot {
+        .AuthorIsBot
+    } else if !event.author_verified {
+        .AuthorNotVerified
+    } else if !p.member_long_enough(event) {
+        .AuthorTooNew
+    } else if event.content.trim().is_empty() {
+        .EmptyContent
+    } else {
+        .Eligible
+    }
+}
+
+priv fn CapturePolicy.watches(p: CapturePolicy, event: MessageCreated) -> bool {
+    if p.watched_channels.contains(event.channel_id) {
+        return true
+    }
+    if event.parent_channel_id is .Some(parent) { p.watched_channels.contains(parent) } else { false }
+}
+
+priv fn CapturePolicy.member_long_enough(p: CapturePolicy, event: MessageCreated) -> bool {
+    if event.author_joined_at is .Some(joined) {
+        std.time.between(joined.at, event.created_at.at).ns >= p.minimum_membership.ns
+    } else {
+        false
+    }
+}

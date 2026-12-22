@@ -154,9 +154,13 @@ class Bench:
         stored = await self.db.fetch("SELECT message_id FROM knowledge.message ORDER BY 1")
         assert [row[0] for row in stored] == [4, 7, 20], f"leave differs: {stored}"
 
-    async def load(self, messages: int) -> float:
-        """Publishes a burst, then times how long the service takes to drain it."""
-        first = 1_000_000
+    async def load(self, messages: int, paused: "Container | None" = None) -> float:
+        """Publishes a burst and times how long the service takes to work through it.
+
+        The clock covers the publishing too, which holds back the faster services. Given a
+        `paused` container, the whole burst is queued before it resumes and the clock starts.
+        """
+        first = 2_000_000 if paused else 1_000_000
         burst = [
             created(
                 first + n, channel_id=WATCHED if n % 10 else UNWATCHED, discord_id=5000 + n % 200
@@ -166,13 +170,20 @@ class Bench:
         burst += [edited(first + n, "edited", 5) for n in range(1, messages, 20)]
         burst += [deleted(first + n) for n in range(3, messages, 40)]
         marker = first + messages
+        if paused:
+            docker("pause", paused.id)
         started = time.monotonic()
         await self.publish(*burst, created(marker))
+        if paused:
+            started = time.monotonic()
+            docker("unpause", paused.id)
         await self.wait_for(marker, str(created(marker)["content"]), timeout=600)
         elapsed = time.monotonic() - started
         expected = messages - len(range(0, messages, 10)) - len(range(3, messages, 40)) + 1
         count = await self.db.fetchval(
-            "SELECT count(*) FROM knowledge.message WHERE message_id >= $1", first
+            "SELECT count(*) FROM knowledge.message WHERE message_id BETWEEN $1 AND $2",
+            first,
+            marker,
         )
         assert count == expected, f"stored {count} of {expected}"
         return (len(burst) + 1) / elapsed
@@ -250,6 +261,7 @@ async def measure(image: str, messages: int) -> dict[str, float]:
     result["cpu_ms_per_event"] = (container.cpu_seconds() - cpu) * 1000 / (messages * 1.075 + 1)
     result["after_load_mb"] = container.resident_mb()
     result["peak_mb"] = container.peak_mb()
+    result["queued_events_per_s"] = await bench.load(messages, paused=container)
     result["stop_s"] = container.stop()
     result["image_mb"] = int(docker("image", "inspect", image, "--format", "{{.Size}}")) / 1e6
     await rabbit.close()

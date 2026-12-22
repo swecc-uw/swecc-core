@@ -1,0 +1,87 @@
+namespace knowledge
+
+priv const BOT_MESSAGE: str = """
+    {"discord_id": 4410, "channel_id": 88421, "content": "got my invite 9 days after",
+    "event_type": "message", "message_id": 1295550012345, "created_at": "2026-10-14T21:07:44+00:00",
+    "parent_channel_id": null, "reply_to_id": null, "author_is_bot": false, "author_verified": true,
+    "author_joined_at": "2025-09-01T00:00:00+00:00"}
+    """
+
+test "bot payloads become events" {
+    let bodies: [str; 6] = [
+        BOT_MESSAGE,
+        r#"{"message_id": 1, "channel_id": 2, "content": "9 days", "edited_at": "2026-10-14T22:00:00+00:00", "event_type": "message_edit"}"#,
+        r#"{"message_id": 1, "channel_id": 2, "event_type": "message_delete"}"#,
+        r#"{"discord_id": 4410, "requested_at": "2026-10-14T22:07:44+00:00", "event_type": "knowledge_opt_out"}"#,
+        r#"{"discord_id": 4410, "requested_at": "2026-10-14T22:07:44+00:00", "event_type": "knowledge_opt_in"}"#,
+        r#"{"discord_id": 4410, "event_type": "member_leave"}"#,
+    ]
+    let kinds: [str; 6] = ["message", "message_edit", "message_delete", "knowledge_opt_out", "knowledge_opt_in", "member_leave"]
+    for i in 0..6u64 {
+        assert parse_event(bodies[i])?.kind() == kinds[i]
+    }
+    let event = parse_event(BOT_MESSAGE)?
+    let .Created(message) = event else { return }
+    assert message.message_id == 1295550012345
+    assert message.author_id == 4410
+    assert message.parent_channel_id is .None
+}
+
+priv fn rejected(body: str) -> str {
+    try {
+        let _ = parse_event(body)?
+        "accepted"
+    } catch { MalformedEvent { problems } => problems }
+}
+
+test "payloads the service cannot trust are rejected" {
+    assert rejected(r#"{"discord_id": 4410, "channel_id": 88421, "content": "hi", "event_type": "message"}"#).contains("author_verified: missing")
+    assert rejected(BOT_MESSAGE.replace("\"message\"", "\"reaction_add\"")) == "event_type: not handled here"
+    assert rejected(BOT_MESSAGE.replace("21:07:44+00:00", "21:07:44")) == "created_at: not a zoned timestamp"
+    assert rejected(BOT_MESSAGE.replace("false", "0")) == "author_is_bot: wrong type"
+    assert rejected(r#"{"event_type": "knowledge_opt_out"}"#) == "discord_id: missing; requested_at: missing"
+    assert rejected("[1, 2]") == "body is not a JSON object"
+}
+
+priv fn stamp(text: str) -> Stamp fails { std.Malformed } {
+    Stamp { text: text.clone(), at: std.time.parse_rfc3339(text)? }
+}
+
+test "policy judges in order" {
+    let policy = CapturePolicy {
+        watched_channels: parse_channels(" 88421, ")?,
+        minimum_membership: std.time.seconds(7 * 86400),
+        opt_in_wait: std.time.seconds(86400),
+    }
+    let eligible = MessageCreated {
+        message_id: 1, channel_id: 88421, parent_channel_id: .None, reply_to_id: .None, author_id: 4410,
+        author_is_bot: false, author_verified: true, author_joined_at: .Some(stamp("2025-09-01T00:00:00Z")?),
+        content: "hello", created_at: stamp("2026-10-14T21:07:44Z")?,
+    }
+    assert policy.judge(eligible) == .Eligible
+    assert policy.judge(MessageCreated { channel_id: 5, ..eligible.clone() }) == .ChannelNotWatched
+    assert policy.judge(MessageCreated { channel_id: 5, parent_channel_id: .Some(88421), ..eligible.clone() }) == .Eligible
+    assert policy.judge(MessageCreated { author_is_bot: true, ..eligible.clone() }) == .AuthorIsBot
+    assert policy.judge(MessageCreated { author_verified: false, ..eligible.clone() }) == .AuthorNotVerified
+    assert policy.judge(MessageCreated { author_joined_at: .Some(stamp("2026-10-12T21:07:44Z")?), ..eligible.clone() }) == .AuthorTooNew
+    assert policy.judge(MessageCreated { author_joined_at: .None, ..eligible.clone() }) == .AuthorTooNew
+    assert policy.judge(MessageCreated { content: "  \n", ..eligible.clone() }) == .EmptyContent
+}
+
+test "frames are read whole or not at all" {
+    let heartbeat = [FRAME_HEARTBEAT, 0, 0, 0, 0, 0, 0, FRAME_END]
+    for cut in 0..8u64 {
+        assert decode_frame(heartbeat[..cut], 4096)? is .None
+    }
+    let .Some(frame) = decode_frame(heartbeat, 4096)? else { return }
+    assert frame.kind == FRAME_HEARTBEAT && frame.from == 7 && frame.to == 7
+    let broken = [FRAME_HEARTBEAT, 0, 0, 0, 0, 0, 0, 1]
+    assert (try decode_frame(broken, 4096)).is_err()
+    let huge = [FRAME_METHOD, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0]
+    assert (try decode_frame(huge, 4096)).is_err()
+}
+
+test "only GET /health is answered" {
+    assert respond(b"GET /health HTTP/1.1\r\n\r\n", 1, true).ends_with("{\"consumer_connected\":true,\"watched_channels\":1}")
+    assert respond(b"GET / HTTP/1.1\r\n\r\n", 1, true).starts_with("HTTP/1.1 404")
+}

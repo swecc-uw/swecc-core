@@ -1,0 +1,411 @@
+/// The part of AMQP 0-9-1 this service needs: one connection, one channel, one consumer. Blood
+/// has no AMQP library, so the protocol is written out here on `std.sys.Net`.
+namespace knowledge
+
+/// The connection is no longer usable. The caller drops it and opens another.
+@derive(Eq, Show)
+pub struct AmqpError {
+    pub message: str,
+}
+
+pub struct AmqpSettings {
+    pub host: str,
+    pub port: u16,
+    pub vhost: str,
+    pub user: str,
+    pub password: str,
+}
+
+pub struct Delivery {
+    pub tag: u64,
+    pub body: std.bytes.Bytes,
+}
+
+priv const FRAME_METHOD: u8 = 1
+priv const FRAME_HEADER: u8 = 2
+priv const FRAME_BODY: u8 = 3
+priv const FRAME_HEARTBEAT: u8 = 8
+priv const FRAME_END: u8 = 0xCE
+priv const FRAME_MAX: u32 = 131072
+/// Type, channel and size before the payload; the end byte after it.
+priv const FRAME_OVERHEAD: u64 = 8
+priv const CHANNEL: u16 = 1
+priv const HEARTBEAT_SECONDS: u64 = 30
+priv const STEP_SECONDS: u64 = 10
+
+/// Class and method ids, packed as `class << 16 | method`.
+priv const CONNECTION_START: u32 = 0x000A_000A
+priv const CONNECTION_START_OK: u32 = 0x000A_000B
+priv const CONNECTION_TUNE: u32 = 0x000A_001E
+priv const CONNECTION_TUNE_OK: u32 = 0x000A_001F
+priv const CONNECTION_OPEN: u32 = 0x000A_0028
+priv const CONNECTION_OPEN_OK: u32 = 0x000A_0029
+priv const CONNECTION_CLOSE: u32 = 0x000A_0032
+priv const CHANNEL_OPEN: u32 = 0x0014_000A
+priv const CHANNEL_OPEN_OK: u32 = 0x0014_000B
+priv const CHANNEL_CLOSE: u32 = 0x0014_0028
+priv const EXCHANGE_DECLARE: u32 = 0x0028_000A
+priv const EXCHANGE_DECLARE_OK: u32 = 0x0028_000B
+priv const QUEUE_DECLARE: u32 = 0x0032_000A
+priv const QUEUE_DECLARE_OK: u32 = 0x0032_000B
+priv const QUEUE_BIND: u32 = 0x0032_0014
+priv const QUEUE_BIND_OK: u32 = 0x0032_0015
+priv const BASIC_QOS: u32 = 0x003C_000A
+priv const BASIC_QOS_OK: u32 = 0x003C_000B
+priv const BASIC_CONSUME: u32 = 0x003C_0014
+priv const BASIC_CONSUME_OK: u32 = 0x003C_0015
+priv const BASIC_CANCEL: u32 = 0x003C_001E
+priv const BASIC_DELIVER: u32 = 0x003C_003C
+priv const BASIC_ACK: u32 = 0x003C_0050
+priv const BASIC_REJECT: u32 = 0x003C_005A
+priv const BASIC_NACK: u32 = 0x003C_0078
+
+priv const SOCKET: std.sys.Token = std.sys.Token { raw: 1 }
+/// Wakes a consumer that is waiting, so that it can stop.
+pub const STOP: std.sys.Token = std.sys.Token { raw: 2 }
+
+/// One whole frame, by where its payload sits in the receive buffer.
+@derive(Copy)
+priv struct Frame {
+    priv kind: u8,
+    priv from: u64,
+    priv to: u64,
+}
+
+pub linear struct Amqp {
+    priv fd: std.os.Fd,
+    priv rx: std.bytes.Bytes,
+    /// Bytes at the front of `rx` that the last frame used.
+    priv used: u64,
+    priv frame_max: u64,
+    priv last_sent: u64,
+    priv last_received: u64,
+}
+
+priv fn seconds(n: u64) -> u64 { n * 1_000_000_000 }
+
+priv fn protocol(message: str) -> AmqpError { AmqpError { message: message.clone() } }
+
+priv fn network(step: str, error: std.sys.IoError) -> AmqpError {
+    AmqpError { message: "$step: ${error.kind.message()}" }
+}
+
+/// Appends a string with a one byte length.
+priv fn push_short(mut out: std.bytes.Bytes, s: str) fails { AmqpError } {
+    if s.len() > 255 { fail protocol("name longer than 255 bytes") }
+    out.push_byte(s.len().to_u8())
+    out.push_str(s)
+}
+
+priv fn push_long(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u32_be(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+/// Starts a method frame. `finish_frame` fills in the size.
+priv fn method(channel: u16, id: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_byte(FRAME_METHOD)
+    out.push_u16_be(channel)
+    out.push_u32_be(0)
+    out.push_u32_be(id)
+    out
+}
+
+priv fn finish_frame(mut out: std.bytes.Bytes) {
+    let size = (out.len() - (FRAME_OVERHEAD - 1)).to_u32()
+    out.put_u32_be(3, size)
+    out.push_byte(FRAME_END)
+}
+
+/// The next whole frame at the front of `rx`, or `.None` until more bytes arrive.
+priv fn decode_frame(rx: [u8], frame_max: u64) -> Option<Frame> fails { AmqpError } {
+    let reader = std.bytes.Reader.new(rx)
+    let .Some(kind) = reader.u8() else { return .None }
+    let .Some(_) = reader.u16_be() else { return .None }
+    let .Some(size) = reader.u32_be() else { return .None }
+    let to = 7 + size.to_u64()
+    if to + 1 > frame_max { fail protocol("frame larger than agreed") }
+    if rx.len() < to + 1 { return .None }
+    if rx[to] != FRAME_END { fail protocol("frame without its end byte") }
+    .Some(Frame { kind, from: 7, to })
+}
+
+/// The class and method id a method frame starts with.
+priv fn method_id(payload: [u8]) -> u32 {
+    let reader = std.bytes.Reader.new(payload)
+    reader.u32_be() ?? 0
+}
+
+/// Reads the reply code and text of a close method.
+priv fn close_reason(args: [u8]) -> str {
+    let reader = std.bytes.Reader.new(args)
+    let code = reader.u16_be() ?? 0
+    let length = reader.u8() ?? 0
+    let text = reader.take(length.to_u64()) ?? b""
+    "closed by the broker: $code ${std.text.from_utf8_lossy(text)}"
+}
+
+/// Connects, logs in and opens the channel. `poller` is where the caller also waits for `STOP`.
+pub fn Amqp.open(settings: AmqpSettings, mut poller: std.sys.Poller) -> Amqp needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock } fails { AmqpError } {
+    let fd = dial(settings.host, settings.port)?
+    let now = std.sys.Clock.now()
+    let a = Amqp {
+        fd,
+        rx: std.bytes.Bytes.with_capacity(8192),
+        used: 0,
+        frame_max: FRAME_MAX.to_u64(),
+        last_sent: now,
+        last_received: now,
+    }
+    errdefer drop_connection(move a, mut poller)
+    try {
+        std.sys.Poll.register_fd(mut poller, a.fd.borrow(), SOCKET, std.sys.Interest.of(.Readable))?
+    } catch { error => fail network("watch socket", error) }
+    a.login(settings, mut poller)?
+    move a
+}
+
+/// Closes the socket. The broker requeues whatever was not acknowledged.
+pub fn drop_connection(move a: Amqp, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
+    let Amqp { fd, .. } = move a
+    let _ = try std.sys.Poll.deregister_fd(mut poller, fd.borrow())
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Says goodbye to the broker first, without waiting for its answer.
+pub fn Amqp.close(move a: Amqp, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let bye = method(0, CONNECTION_CLOSE)
+    bye.push_u16_be(200)
+    bye.push_byte(0)
+    bye.push_u32_be(0)
+    let _ = try a.send(mut bye)
+    drop_connection(move a, mut poller)
+}
+
+priv fn dial(host: str, port: u16) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { AmqpError } {
+    let addresses = try {
+        std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(host)?, port)?
+    } catch { _ => fail AmqpError { message: "could not resolve $host" } }
+    let problem = "$host has no address"
+    for address in addresses {
+        try {
+            return std.sys.Net.connect(address, .Some(std.os.Timespec { sec: STEP_SECONDS.to_i64(), nsec: 0 }))?
+        } catch { error => problem = "connect to $host: ${error.kind.message()}" }
+    }
+    fail AmqpError { message: problem }
+}
+
+priv fn Amqp.login(mut a: Amqp, settings: AmqpSettings, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { AmqpError } {
+    a.send_bytes(b"AMQP\x00\x00\x09\x01")?
+    let _ = a.expect(CONNECTION_START, mut poller)?
+
+    let start_ok = method(0, CONNECTION_START_OK)
+    // Asks to be told when the queue is deleted, which would otherwise be silent.
+    let capabilities = std.bytes.Bytes.new()
+    push_short(mut capabilities, "consumer_cancel_notify")?
+    capabilities.push_byte('t')
+    capabilities.push_byte(1)
+    let properties = std.bytes.Bytes.new()
+    push_short(mut properties, "capabilities")?
+    properties.push_byte('F')
+    push_long(mut properties, capabilities)
+    push_long(mut start_ok, properties)
+    push_short(mut start_ok, "PLAIN")?
+    push_long(mut start_ok, "\0${settings.user}\0${settings.password}")
+    push_short(mut start_ok, "en_US")?
+    a.send(mut start_ok)?
+
+    let tune = a.expect(CONNECTION_TUNE, mut poller)?
+    let offer = std.bytes.Reader.new(a.rx.view_range(tune.from + 4, tune.to))
+    let channel_max = offer.u16_be() ?? 0
+    let offered = offer.u32_be() ?? 0
+    let frame_max = if offered == 0 { FRAME_MAX } else { std.num.min(offered, FRAME_MAX) }
+    let tune_ok = method(0, CONNECTION_TUNE_OK)
+    tune_ok.push_u16_be(channel_max)
+    tune_ok.push_u32_be(frame_max)
+    tune_ok.push_u16_be(HEARTBEAT_SECONDS.to_u16())
+    a.send(mut tune_ok)?
+    a.frame_max = frame_max.to_u64()
+
+    let open = method(0, CONNECTION_OPEN)
+    push_short(mut open, settings.vhost)?
+    open.push_byte(0)
+    open.push_byte(0)
+    a.call(mut open, CONNECTION_OPEN_OK, mut poller)?
+
+    let channel = method(CHANNEL, CHANNEL_OPEN)
+    channel.push_byte(0)
+    a.call(mut channel, CHANNEL_OPEN_OK, mut poller)?
+}
+
+/// Declares the exchange, the durable queue and its bindings, then starts consuming with one
+/// unacknowledged message at a time.
+pub fn Amqp.consume(mut a: Amqp, exchange: str, queue: str, routing_keys: [str], mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { AmqpError } {
+    let qos = method(CHANNEL, BASIC_QOS)
+    qos.push_u32_be(0)
+    qos.push_u16_be(1)
+    qos.push_byte(0)
+    a.call(mut qos, BASIC_QOS_OK, mut poller)?
+
+    let declare_exchange = method(CHANNEL, EXCHANGE_DECLARE)
+    declare_exchange.push_u16_be(0)
+    push_short(mut declare_exchange, exchange)?
+    push_short(mut declare_exchange, "topic")?
+    declare_exchange.push_byte(0)
+    declare_exchange.push_u32_be(0)
+    a.call(mut declare_exchange, EXCHANGE_DECLARE_OK, mut poller)?
+
+    let declare_queue = method(CHANNEL, QUEUE_DECLARE)
+    declare_queue.push_u16_be(0)
+    push_short(mut declare_queue, queue)?
+    declare_queue.push_byte(0b10) // durable
+    declare_queue.push_u32_be(0)
+    a.call(mut declare_queue, QUEUE_DECLARE_OK, mut poller)?
+
+    for key in routing_keys {
+        let bind_queue = method(CHANNEL, QUEUE_BIND)
+        bind_queue.push_u16_be(0)
+        push_short(mut bind_queue, queue)?
+        push_short(mut bind_queue, exchange)?
+        push_short(mut bind_queue, key)?
+        bind_queue.push_byte(0)
+        bind_queue.push_u32_be(0)
+        a.call(mut bind_queue, QUEUE_BIND_OK, mut poller)?
+    }
+
+    let start = method(CHANNEL, BASIC_CONSUME)
+    start.push_u16_be(0)
+    push_short(mut start, queue)?
+    start.push_byte(0)
+    start.push_byte(0)
+    start.push_u32_be(0)
+    a.call(mut start, BASIC_CONSUME_OK, mut poller)?
+}
+
+/// Waits for the next message, answering heartbeats. `.None` means `STOP` was raised.
+pub fn Amqp.next_delivery(mut a: Amqp, mut poller: std.sys.Poller) -> Option<Delivery> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { AmqpError } {
+    let .Some(first) = a.next_frame(mut poller, .None)? else { return .None }
+    let args = std.bytes.Reader.new(a.rx.view_range(first.from, first.to))
+    if first.kind != FRAME_METHOD || (args.u32_be() ?? 0) != BASIC_DELIVER {
+        fail protocol("expected a delivery")
+    }
+    let consumer = args.u8() ?? 0
+    let _ = args.skip(consumer.to_u64())
+    let .Some(tag) = args.u64_be() else { fail protocol("short delivery") }
+
+    let .Some(header) = a.next_frame(mut poller, .None)? else { return .None }
+    let fields = std.bytes.Reader.new(a.rx.view_range(header.from, header.to))
+    let _ = fields.skip(4)
+    let .Some(size) = fields.u64_be() else { fail protocol("short content header") }
+    if header.kind != FRAME_HEADER { fail protocol("expected a content header") }
+
+    let body = std.bytes.Bytes.new()
+    while body.len() < size {
+        let .Some(part) = a.next_frame(mut poller, .None)? else { return .None }
+        if part.kind != FRAME_BODY { fail protocol("expected a content body") }
+        body.push_bytes(a.rx.view_range(part.from, part.to))
+    }
+    .Some(Delivery { tag, body })
+}
+
+pub fn Amqp.ack(mut a: Amqp, tag: u64) needs { std.sys.Net, std.sys.Clock } fails { AmqpError } {
+    a.settle(BASIC_ACK, tag, 0)?
+}
+
+/// Drops the message for good.
+pub fn Amqp.reject(mut a: Amqp, tag: u64) needs { std.sys.Net, std.sys.Clock } fails { AmqpError } {
+    a.settle(BASIC_REJECT, tag, 0)?
+}
+
+/// Puts the message back on the queue.
+pub fn Amqp.requeue(mut a: Amqp, tag: u64) needs { std.sys.Net, std.sys.Clock } fails { AmqpError } {
+    a.settle(BASIC_NACK, tag, 0b10)?
+}
+
+priv fn Amqp.settle(mut a: Amqp, id: u32, tag: u64, bits: u8) needs { std.sys.Net, std.sys.Clock } fails { AmqpError } {
+    let out = method(CHANNEL, id)
+    out.push_u64_be(tag)
+    out.push_byte(bits)
+    a.send(mut out)?
+}
+
+/// Finishes and sends a method frame.
+priv fn Amqp.send(mut a: Amqp, mut out: std.bytes.Bytes) needs { std.sys.Net, std.sys.Clock } fails { AmqpError } {
+    finish_frame(mut out)
+    a.send_bytes(out)?
+}
+
+priv fn Amqp.send_bytes(mut a: Amqp, bytes: [u8]) needs { std.sys.Net, std.sys.Clock } fails { AmqpError } {
+    try { std.sys.Net.send(a.fd, bytes)? } catch { error => fail network("send", error) }
+    a.last_sent = std.sys.Clock.now()
+}
+
+/// Sends a method and waits for the broker's answer to it.
+priv fn Amqp.call(mut a: Amqp, mut out: std.bytes.Bytes, answer: u32, mut poller: std.sys.Poller) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { AmqpError } {
+    a.send(mut out)?
+    let _ = a.expect(answer, mut poller)?
+}
+
+priv fn Amqp.expect(mut a: Amqp, id: u32, mut poller: std.sys.Poller) -> Frame needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { AmqpError } {
+    let deadline = std.sys.Clock.now() + seconds(STEP_SECONDS)
+    let .Some(frame) = a.next_frame(mut poller, .Some(deadline))? else { fail protocol("stopped while connecting") }
+    let got = method_id(a.rx.view_range(frame.from, frame.to))
+    if frame.kind != FRAME_METHOD || got != id {
+        fail protocol("unexpected answer from the broker")
+    }
+    frame
+}
+
+/// The next frame that is not a heartbeat; `.None` once `STOP` is raised. It stays readable in
+/// `rx` until the next call. A close from the broker is a failure.
+priv fn Amqp.next_frame(mut a: Amqp, mut poller: std.sys.Poller, deadline: Option<u64>) -> Option<Frame> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { AmqpError } {
+    a.rx.consume(a.used)
+    a.used = 0
+    let events: Vec<std.sys.PollEvent> = []
+    while true {
+        if decode_frame(a.rx, a.frame_max)? is .Some(frame) {
+            if frame.kind == FRAME_HEARTBEAT {
+                a.rx.consume(frame.to + 1)
+                continue
+            }
+            a.used = frame.to + 1
+            check_still_open(a.rx.view_range(frame.from, frame.to), frame.kind)?
+            return .Some(frame)
+        }
+        let now = std.sys.Clock.now()
+        if now - a.last_received > seconds(HEARTBEAT_SECONDS * 2) {
+            fail protocol("no heartbeat from the broker")
+        }
+        if now - a.last_sent >= seconds(HEARTBEAT_SECONDS / 2) {
+            a.send_bytes([FRAME_HEARTBEAT, 0, 0, 0, 0, 0, 0, FRAME_END])?
+        }
+        let patience = seconds(HEARTBEAT_SECONDS / 2)
+        if deadline is .Some(at) {
+            if now >= at { fail protocol("the broker did not answer in time") }
+            patience = std.num.min(patience, at - now)
+        }
+        try { let _ = std.sys.Poll.wait(mut poller, mut events, .Some(patience))? } catch {
+            error => fail network("wait", error)
+        }
+        for event in events {
+            if event.token == STOP { return .None }
+        }
+        if events.is_empty() { continue }
+        let count = try { std.sys.Net.recv_upto(a.fd, mut a.rx, 16384)? } catch {
+            error => fail network("receive", error)
+        }
+        if count == 0 { fail protocol("the broker closed the connection") }
+        a.last_received = std.sys.Clock.now()
+    }
+    .None
+}
+
+priv fn check_still_open(payload: [u8], kind: u8) fails { AmqpError } {
+    if kind != FRAME_METHOD { return }
+    let id = method_id(payload)
+    if id == CONNECTION_CLOSE || id == CHANNEL_CLOSE {
+        fail AmqpError { message: close_reason(payload[4..]) }
+    }
+    if id == BASIC_CANCEL { fail protocol("the broker cancelled the consumer") }
+}

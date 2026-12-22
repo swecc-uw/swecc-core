@@ -1,0 +1,122 @@
+/// Reads and writes the knowledge schema through Blood's own Postgres client. The schema is
+/// still owned by the Alembic migrations in services/knowledge.
+namespace knowledge
+
+@derive(Copy, Eq, Show)
+pub enum OptInResult { OptedIn, NotOptedOut, TooSoon }
+
+/// One connection, opened on first use and again after it is lost.
+pub linear struct MessageStore {
+    priv config: pg.Config,
+    priv idle: Option<pg.Conn>,
+}
+
+pub fn MessageStore.new(move config: pg.Config) -> MessageStore {
+    MessageStore { config, idle: .None }
+}
+
+/// The open connection, or a new one. Hand it back with `give_back`.
+pub fn MessageStore.take(mut s: MessageStore) -> pg.Conn needs { DbHost } fails { pg.Error } {
+    let idle = std.mem.replace(mut s.idle, .None)
+    match move idle {
+        .Some(conn) => move conn,
+        .None => pg.connect(s.config)?,
+    }
+}
+
+pub fn MessageStore.give_back(mut s: MessageStore, move conn: pg.Conn) needs { std.sys.Net, std.sys.Poll } {
+    if conn.is_closed() {
+        pg.Conn.close(move conn)
+    } else {
+        let old = std.mem.replace(mut s.idle, .Some(move conn))
+        if move old is .Some(c) { pg.Conn.close(move c) }
+    }
+}
+
+pub fn MessageStore.close(move s: MessageStore) needs { std.sys.Net, std.sys.Poll } {
+    let MessageStore { idle, .. } = move s
+    if move idle is .Some(conn) { pg.Conn.close(move conn) }
+}
+
+priv fn id(value: i64) -> pg.Param { pg.Param.text("$value") }
+
+priv fn optional_id(value: Option<i64>) -> pg.Param {
+    if value is .Some(v) { id(v) } else { pg.Param.null() }
+}
+
+// The number passed with each statement names it in the client's prepared statement cache.
+
+pub fn insert_message(mut db: pg.Conn, m: MessageCreated) -> bool needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    db.exec("""
+        INSERT INTO knowledge.message
+            (message_id, channel_id, parent_channel_id, reply_to_id, author_id, content, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (message_id) DO NOTHING
+        """,
+        [
+            id(m.message_id), id(m.channel_id), optional_id(m.parent_channel_id),
+            optional_id(m.reply_to_id), id(m.author_id), pg.Param.text(m.content),
+            pg.Param.text(m.created_at.text),
+        ], 1, .Auto)? == 1
+}
+
+pub fn edit_message(mut db: pg.Conn, message_id: i64, content: str, edited_at: Stamp) -> bool needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    db.exec("""
+        UPDATE knowledge.message SET content = $2, edited_at = $3
+        WHERE message_id = $1 AND (edited_at IS NULL OR edited_at < $3)
+        """,
+        [id(message_id), pg.Param.text(content), pg.Param.text(edited_at.text)], 2, .Auto)? == 1
+}
+
+pub fn delete_message(mut db: pg.Conn, message_id: i64) -> bool needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    db.exec("DELETE FROM knowledge.message WHERE message_id = $1", [id(message_id)], 3, .Auto)? == 1
+}
+
+pub fn delete_by_author(mut db: pg.Conn, author_id: i64) -> i64 needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    db.exec("DELETE FROM knowledge.message WHERE author_id = $1", [id(author_id)], 4, .Auto)?
+}
+
+/// Records the opt-out and purges the member's messages in one transaction.
+pub fn opt_out(mut db: pg.Conn, author_id: i64, at: Stamp) -> i64 needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    db.tx() { mut tx =>
+        let _ = tx.exec("""
+            INSERT INTO knowledge.opt_out (author_id, opted_out_at) VALUES ($1, $2)
+            ON CONFLICT (author_id) DO NOTHING
+            """,
+            [id(author_id), pg.Param.text(at.text)], 5, .Auto)?
+        delete_by_author(mut tx, author_id)?
+    }?
+}
+
+pub fn opt_in(mut db: pg.Conn, author_id: i64, at: Stamp, wait: std.time.Duration) -> OptInResult needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    let wait_seconds = wait.ns / 1_000_000_000
+    db.tx() { mut tx =>
+        let found = tx.query("""
+            SELECT $2::timestamptz - opted_out_at >= $3::interval
+            FROM knowledge.opt_out WHERE author_id = $1 FOR UPDATE
+            """,
+            [id(author_id), pg.Param.text(at.text), pg.Param.text("$wait_seconds seconds")], 6, .Auto)?
+        if found.rows.is_empty() {
+            .NotOptedOut
+        } else if !is_true(found) {
+            .TooSoon
+        } else {
+            let _ = tx.exec("DELETE FROM knowledge.opt_out WHERE author_id = $1", [id(author_id)], 7, .Auto)?
+            .OptedIn
+        }
+    }?
+}
+
+pub fn is_opted_out(mut db: pg.Conn, author_id: i64) -> bool needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    is_true(db.query(
+        "SELECT EXISTS (SELECT 1 FROM knowledge.opt_out WHERE author_id = $1)", [id(author_id)], 8, .Auto)?)
+}
+
+/// Whether the first column of the first row is a true boolean, in Postgres's text format.
+priv fn is_true(result: pg.QueryResult) -> bool {
+    if result.rows.is_empty() || result.rows[0].is_empty() { return false }
+    if result.rows[0][0] is .Some(cell) { cell.len() == 1 && cell[0] == 't' } else { false }
+}
+
+/// What `pg.connect` uses.
+pub bundle DbHost = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }

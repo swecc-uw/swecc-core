@@ -1,0 +1,157 @@
+/// The events the bot publishes to swecc-bot-exchange, and their parser.
+namespace knowledge
+
+/// A zoned RFC 3339 timestamp: the text goes to Postgres, the instant to the policy.
+@derive(Eq, Show)
+pub struct Stamp {
+    pub text: str,
+    pub at: std.time.Timestamp,
+}
+
+@derive(Eq, Show)
+pub struct MessageCreated {
+    pub message_id: i64,
+    pub channel_id: i64,
+    pub parent_channel_id: Option<i64>,
+    pub reply_to_id: Option<i64>,
+    pub author_id: i64,
+    pub author_is_bot: bool,
+    pub author_verified: bool,
+    pub author_joined_at: Option<Stamp>,
+    pub content: str,
+    pub created_at: Stamp,
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    Created(MessageCreated),
+    Edited { message_id: i64, content: str, edited_at: Stamp },
+    Deleted { message_id: i64 },
+    OptedOut { author_id: i64, requested_at: Stamp },
+    OptedIn { author_id: i64, requested_at: Stamp },
+    Left { author_id: i64 },
+}
+
+pub fn Event.kind(e: Event) -> str {
+    match e {
+        .Created(_) => "message",
+        .Edited { .. } => "message_edit",
+        .Deleted { .. } => "message_delete",
+        .OptedOut { .. } => "knowledge_opt_out",
+        .OptedIn { .. } => "knowledge_opt_in",
+        .Left { .. } => "member_leave",
+    }
+}
+
+pub fn Event.subject(e: Event) -> str {
+    match e {
+        .Created(m) => "message ${m.message_id}",
+        .Edited { message_id, .. } => "message $message_id",
+        .Deleted { message_id } => "message $message_id",
+        .OptedOut { author_id, .. } => "member $author_id",
+        .OptedIn { author_id, .. } => "member $author_id",
+        .Left { author_id } => "member $author_id",
+    }
+}
+
+/// Every problem found in a rejected event, and none of its content.
+@derive(Eq, Show)
+pub struct MalformedEvent {
+    pub problems: str,
+}
+
+/// Reads fields out of one JSON object and remembers every problem it meets. A field that is
+/// missing or wrong reads as an empty value, which `parse_event` never lets out.
+priv struct Payload {
+    priv json: std.json.Value,
+    priv problems: Vec<str>,
+}
+
+priv fn Payload.reject(mut p: Payload, key: str) {
+    p.problems.push(if p.json.get_view(key) is .Some(_) { "$key: wrong type" } else { "$key: missing" })
+}
+
+priv fn Payload.integer(mut p: Payload, key: str) -> i64 {
+    if p.json.get_view(key) is .Some(v) {
+        if v.as_i64() is .Some(n) { return n }
+    }
+    p.reject(key)
+    0
+}
+
+priv fn Payload.boolean(mut p: Payload, key: str) -> bool {
+    if p.json.get_view(key) is .Some(v) {
+        if v.as_bool() is .Some(b) { return b }
+    }
+    p.reject(key)
+    false
+}
+
+priv fn Payload.text(mut p: Payload, key: str) -> str {
+    if p.json.get_view(key) is .Some(v) {
+        if v.as_str() is .Some(s) { return s }
+    }
+    p.reject(key)
+    ""
+}
+
+priv fn Payload.stamp(mut p: Payload, key: str) -> Stamp {
+    let text = p.text(key)
+    let at = try { std.time.parse_rfc3339(text)? } catch {
+        std.Malformed { .. } => {
+            if !text.is_empty() { p.problems.push("$key: not a zoned timestamp") }
+            std.time.Timestamp { ns: 0 }
+        }
+    }
+    Stamp { text, at }
+}
+
+/// The key must still be there: a bot too old to send it is not trusted.
+priv fn Payload.is_null(p: Payload, key: str) -> bool {
+    if p.json.get_view(key) is .Some(v) { v.is_null() } else { false }
+}
+
+/// Accepts only the event types this service handles.
+pub fn parse_event(body: [u8]) -> Event fails { MalformedEvent } {
+    let json = try { std.json.Value.parse_bytes(body)? } catch {
+        std.json.Bad { .. } => fail MalformedEvent { problems: "body is not a JSON object" }
+    }
+    if !json.is_object() {
+        fail MalformedEvent { problems: "body is not a JSON object" }
+    }
+    let p = Payload { json, problems: [] }
+    let kind = p.text("event_type")
+    let event: Event = if kind == "message" {
+        .Created(MessageCreated {
+            message_id: p.integer("message_id"),
+            channel_id: p.integer("channel_id"),
+            parent_channel_id: if p.is_null("parent_channel_id") { .None } else { .Some(p.integer("parent_channel_id")) },
+            reply_to_id: if p.is_null("reply_to_id") { .None } else { .Some(p.integer("reply_to_id")) },
+            author_id: p.integer("discord_id"),
+            author_is_bot: p.boolean("author_is_bot"),
+            author_verified: p.boolean("author_verified"),
+            author_joined_at: if p.is_null("author_joined_at") { .None } else { .Some(p.stamp("author_joined_at")) },
+            content: p.text("content"),
+            created_at: p.stamp("created_at"),
+        })
+    } else if kind == "message_edit" {
+        let _ = p.integer("channel_id")
+        .Edited { message_id: p.integer("message_id"), content: p.text("content"), edited_at: p.stamp("edited_at") }
+    } else if kind == "message_delete" {
+        let _ = p.integer("channel_id")
+        .Deleted { message_id: p.integer("message_id") }
+    } else if kind == "knowledge_opt_out" {
+        .OptedOut { author_id: p.integer("discord_id"), requested_at: p.stamp("requested_at") }
+    } else if kind == "knowledge_opt_in" {
+        .OptedIn { author_id: p.integer("discord_id"), requested_at: p.stamp("requested_at") }
+    } else {
+        if kind != "member_leave" && p.problems.is_empty() {
+            p.problems.push("event_type: not handled here")
+        }
+        .Left { author_id: p.integer("discord_id") }
+    }
+    if !p.problems.is_empty() {
+        fail MalformedEvent { problems: std.text.join(p.problems, "; ") }
+    }
+    event
+}

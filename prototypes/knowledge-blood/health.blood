@@ -1,0 +1,59 @@
+/// `GET /health`, and the wait for a signal to stop.
+namespace knowledge
+
+priv const LISTENER: std.sys.Token = std.sys.Token { raw: 1 }
+priv const SIGNAL: std.sys.Token = std.sys.Token { raw: 2 }
+priv const PATIENCE_NS: u64 = 2_000_000_000
+priv const MAX_REQUEST: u64 = 8192
+
+/// Answers requests until SIGTERM or SIGINT arrives at `signals`.
+pub fn serve_health(listener: std.os.Fd, signals: std.sys.SignalWatcher, watched_channels: u64, status: Status) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), LISTENER, std.sys.Interest.of(.Readable))?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, SIGNAL, std.sys.Interest.of(.Readable))?
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    while std.sys.Signals.try_recv(signals)? is .None {
+        let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+        for event in events {
+            if event.token == LISTENER {
+                // A client that goes away or sends nothing is its own problem.
+                let _ = try answer(listener, watched_channels, status)
+            }
+        }
+    }
+}
+
+priv fn answer(listener: std.os.Fd, watched_channels: u64, status: Status) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let client = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move client)
+    let request = read_head(client)?
+    std.sys.Net.send(client, respond(request, watched_channels, status.connected.load(.Acquire)))?
+}
+
+/// Reads up to the blank line that ends the request's headers.
+priv fn read_head(client: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, client.borrow(), LISTENER, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let head = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while head.len() < MAX_REQUEST && std.bytes.find(head, 0, head.len(), b"\r\n\r\n") == head.len() {
+        let now = std.sys.Clock.now()
+        if now >= deadline || std.sys.Poll.wait(mut poller, mut events, .Some(deadline - now))? == 0 { break }
+        if std.sys.Net.recv_upto(client, mut head, 1024)? == 0 { break }
+    }
+    head
+}
+
+pub fn respond(request: [u8], watched_channels: u64, connected: bool) -> str {
+    let (code, body) = if std.bytes.starts_with(request, b"GET /health ") {
+        ("200 OK", "{\"consumer_connected\":$connected,\"watched_channels\":$watched_channels}")
+    } else {
+        ("404 Not Found", "{\"detail\":\"Not Found\"}")
+    }
+    "HTTP/1.1 $code\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+}

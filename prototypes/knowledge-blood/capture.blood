@@ -1,0 +1,33 @@
+/// Applies one event and describes what happened, in the words the Python service logs.
+namespace knowledge
+
+pub fn apply_event(policy: CapturePolicy, mut db: pg.Conn, event: Event) -> str needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    match event {
+        .Created(message) => create(policy, mut db, message)?,
+        .Edited { message_id, content, edited_at } =>
+            if edit_message(mut db, message_id, content, edited_at)? { "edited" } else { "edit_ignored" },
+        .Deleted { message_id } =>
+            if delete_message(mut db, message_id)? { "deleted" } else { "delete_ignored" },
+        .OptedOut { author_id, requested_at } =>
+            "opted_out, removed ${opt_out(mut db, author_id, requested_at)?} messages",
+        .OptedIn { author_id, requested_at } =>
+            match opt_in(mut db, author_id, requested_at, policy.opt_in_wait)? {
+                .OptedIn => "opted_in",
+                .NotOptedOut => "opt_in_ignored",
+                .TooSoon => "opt_in_too_soon",
+            },
+        .Left { author_id } =>
+            "left_server, removed ${delete_by_author(mut db, author_id)?} messages",
+    }
+}
+
+priv fn create(policy: CapturePolicy, mut db: pg.Conn, message: MessageCreated) -> str needs { std.sys.Net, std.sys.Poll } fails { pg.Error } {
+    let verdict = policy.judge(message)
+    if verdict != .Eligible {
+        return "skipped (${verdict.reason()})"
+    }
+    if is_opted_out(mut db, message.author_id)? {
+        return "skipped (${Verdict.AuthorOptedOut.reason()})"
+    }
+    if insert_message(mut db, message)? { "stored" } else { "already_stored" }
+}

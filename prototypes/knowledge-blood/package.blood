@@ -1,0 +1,13 @@
+Package {
+    name: "knowledge"
+    version: "0.1.0"
+    entry: "knowledge.main"
+    toolchain: "0.0.19"
+    deps: [
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+    grants: [
+        Grant { via: ["pg", "tls"], caps: [.Fs] }
+        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

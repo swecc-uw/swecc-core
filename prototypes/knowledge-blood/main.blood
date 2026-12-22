@@ -1,0 +1,116 @@
+/// Prototype of services/knowledge in Blood: the same events, policy, SQL and /health reply.
+/// Migrations and the admin CLI stay in the Python service.
+namespace knowledge
+
+priv const HEALTH_PORT: u16 = 8012
+
+pub struct Settings {
+    pub database: pg.Config,
+    pub rabbit: AmqpSettings,
+    pub policy: CapturePolicy,
+}
+
+@derive(Eq, Show)
+pub struct BadSetting {
+    pub name: str,
+}
+
+priv fn env(name: str, fallback: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? fallback.clone()
+}
+
+priv fn number(name: str, fallback: str) -> i64 needs { std.sys.Env } fails { BadSetting } {
+    try { std.num.parse_i64(env(name, fallback))? } catch { _ => fail BadSetting { name: name.clone() } }
+}
+
+priv fn port(name: str, fallback: str) -> u16 needs { std.sys.Env } fails { BadSetting } {
+    let value = number(name, fallback)?
+    if value < 1 || value > 65535 { fail BadSetting { name: name.clone() } }
+    value.to_u16()
+}
+
+pub fn parse_channels(list: str) -> Set<i64> fails { BadSetting } {
+    let channels: Set<i64> = Set.new()
+    for part in list.split(",") {
+        let part = part.trim()
+        if part.is_empty() { continue }
+        let channel = try { std.num.parse_i64(part)? } catch { _ => fail BadSetting { name: "KNOWLEDGE_CHANNEL_IDS" } }
+        let _ = channels.insert(channel)
+    }
+    channels
+}
+
+pub fn Settings.load() -> Settings needs { std.sys.Env } fails { BadSetting } {
+    Settings {
+        database: pg.Config {
+            host: env("DB_HOST", "swecc-db-instance"),
+            port: port("DB_PORT", "5432")?,
+            user: env("DB_USER", "swecc"),
+            password: env("DB_PASSWORD", "swecc_dev_password"),
+            database: env("DB_NAME", "swecc"),
+        },
+        rabbit: AmqpSettings {
+            host: env("RABBIT_HOST", "swecc-rabbitmq-instance"),
+            port: port("RABBIT_PORT", "5672")?,
+            vhost: env("RABBIT_VHOST", "/"),
+            user: env("KNOWLEDGE_RABBIT_USER", "guest"),
+            password: env("KNOWLEDGE_RABBIT_PASS", "guest"),
+        },
+        policy: CapturePolicy {
+            watched_channels: parse_channels(env("KNOWLEDGE_CHANNEL_IDS", ""))?,
+            minimum_membership: std.time.seconds(86400 * number("KNOWLEDGE_MINIMUM_MEMBERSHIP_DAYS", "7")?),
+            opt_in_wait: std.time.seconds(3600 * number("KNOWLEDGE_OPT_IN_WAIT_HOURS", "24")?),
+        },
+    }
+}
+
+/// One line on stderr.
+pub fn log(level: str, message: str) needs { std.sys.Clock, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${std.time.format_rfc3339(std.sys.Clock.wall())} $level $message")
+}
+
+priv fn run() needs { DbHost, std.sys.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { BadSetting, std.sys.IoError } {
+    let Settings { database, rabbit, policy } = Settings.load()?
+    // Opened before any thread starts, so that every thread inherits the blocked signals.
+    let signals = std.sys.Signals.open([.Term, .Int])?
+    defer { let _ = try std.sys.Signals.close(move signals) }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.unspecified(HEALTH_PORT), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+
+    let status = Status { connected: std.sync.Atomic.new(false), stopping: std.sync.Atomic.new(false) }
+    // The consumer's poller has to live on its own thread, so it sends back the means to wake it.
+    let wakers: std.sync.Channel<std.sys.Waker> = std.sync.Channel.new(1)
+    defer std.sync.Channel.close_drain(move wakers) { move waker => waker.release() }
+    scope {
+        let consumer = fork { run_consumer(rabbit, database, policy, status, wakers) }
+        let served = try serve_health(listener, signals, policy.watched_channels.len(), status)
+        status.stopping.store(true, .Release)
+        match move wakers.try_recv() {
+            .Ok(waker) => {
+                waker.wake()
+                waker.release()
+            }
+            .Err(_) => {} // it has not started waiting, and will see `stopping` first
+        }
+        consumer.join_ok()
+        served?
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        try {
+            run()?
+            0
+        } catch {
+            BadSetting { name } => {
+                log("ERROR", "stopped: $name is not valid")
+                1
+            }
+            std.sys.IoError { kind, .. } => {
+                log("ERROR", "stopped: ${kind.message()}")
+                1
+            }
+        }
+    }
+}
