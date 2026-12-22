@@ -625,7 +625,7 @@ async def test_backfill_events_leave_on_their_own_exchange_and_are_not_logged(ca
             return True
 
     def get_or_create_producer(name, exchange, exchange_type, routing_key, **options):
-        published["exchange"] = exchange
+        published.update(exchange=exchange, options=options)
         return Producer()
 
     monkeypatch.setattr(producers.mq._manager, "get_or_create_producer", get_or_create_producer)
@@ -641,6 +641,9 @@ async def test_backfill_events_leave_on_their_own_exchange_and_are_not_logged(ca
     )
     assert json.loads(published["message"])["event_type"] == "message_backfill"
     assert "got my invite" not in caplog.text
+    # Reported as sent only once RabbitMQ holds it in the service's own queue.
+    assert published["options"]["confirm"] is True
+    assert published["options"]["queue"] == producers.KNOWLEDGE_QUEUE
 
 
 async def test_service_answer_becomes_markers_by_channel():
