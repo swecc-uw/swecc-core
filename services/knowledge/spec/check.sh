@@ -55,6 +55,12 @@ echo "Found, as expected: which is why the service keeps an opt-out purge for go
 echo "Admin purge, two consumers: nothing posted before it may be stored after it."
 must_hold AdminPurge.cfg
 
+echo "Officer block, one consumer: a block and its lifting must match publish order too."
+must_hold Block.cfg
+
+echo "Officer block, two consumers: nothing by a blocked member may be stored or come back."
+must_hold BlockTwoConsumers.cfg
+
 echo "Two consumers: TLC must find that publish order is not always kept."
 tlc TwoConsumersInOrder.cfg > "$work/order.log" || true
 if ! grep -q "Invariant MatchesPublishOrder is violated" "$work/order.log"; then

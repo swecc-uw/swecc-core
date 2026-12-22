@@ -68,6 +68,26 @@ func (q *Queries) BackfillProgress(ctx context.Context, channelID ChannelID) ([]
 	return items, nil
 }
 
+const blockMember = `-- name: BlockMember :exec
+INSERT INTO knowledge.blocked_member (author_id, blocked_at, blocked_by)
+VALUES ($1, $2, $3)
+ON CONFLICT (author_id) DO UPDATE
+SET blocked_at = EXCLUDED.blocked_at, blocked_by = EXCLUDED.blocked_by
+WHERE knowledge.blocked_member.blocked_at < EXCLUDED.blocked_at
+`
+
+type BlockMemberParams struct {
+	AuthorID  AuthorID
+	BlockedAt time.Time
+	BlockedBy AuthorID
+}
+
+// A block that is already there keeps the later of the two times.
+func (q *Queries) BlockMember(ctx context.Context, arg BlockMemberParams) error {
+	_, err := q.db.Exec(ctx, blockMember, arg.AuthorID, arg.BlockedAt, arg.BlockedBy)
+	return err
+}
+
 const channelStats = `-- name: ChannelStats :many
 SELECT coalesce(parent_channel_id, channel_id)::bigint AS channel_id,
        count(*)                                        AS messages,
@@ -129,6 +149,17 @@ WHERE channel_id = $1 OR parent_channel_id = $1
 
 func (q *Queries) CountChannelMessages(ctx context.Context, channelID ChannelID) (int64, error) {
 	row := q.db.QueryRow(ctx, countChannelMessages, channelID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMessagesByAuthor = `-- name: CountMessagesByAuthor :one
+SELECT count(*) FROM knowledge.message WHERE author_id = $1
+`
+
+func (q *Queries) CountMessagesByAuthor(ctx context.Context, authorID AuthorID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMessagesByAuthor, authorID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -321,6 +352,17 @@ func (q *Queries) InsertMessage(ctx context.Context, arg InsertMessageParams) (i
 	return result.RowsAffected(), nil
 }
 
+const isBlocked = `-- name: IsBlocked :one
+SELECT EXISTS (SELECT 1 FROM knowledge.blocked_member WHERE author_id = $1)
+`
+
+func (q *Queries) IsBlocked(ctx context.Context, authorID AuthorID) (bool, error) {
+	row := q.db.QueryRow(ctx, isBlocked, authorID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const isOptedOut = `-- name: IsOptedOut :one
 SELECT EXISTS (SELECT 1 FROM knowledge.opt_out WHERE author_id = $1)
 `
@@ -330,6 +372,30 @@ func (q *Queries) IsOptedOut(ctx context.Context, authorID AuthorID) (bool, erro
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const listBlockedMembers = `-- name: ListBlockedMembers :many
+SELECT author_id, blocked_at, blocked_by FROM knowledge.blocked_member ORDER BY blocked_at DESC, author_id
+`
+
+func (q *Queries) ListBlockedMembers(ctx context.Context) ([]KnowledgeBlockedMember, error) {
+	rows, err := q.db.Query(ctx, listBlockedMembers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []KnowledgeBlockedMember
+	for rows.Next() {
+		var i KnowledgeBlockedMember
+		if err := rows.Scan(&i.AuthorID, &i.BlockedAt, &i.BlockedBy); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listOptOuts = `-- name: ListOptOuts :many
@@ -419,6 +485,39 @@ func (q *Queries) LockOptOut(ctx context.Context, authorID AuthorID) (time.Time,
 	return opted_out_at, err
 }
 
+const messageAuthors = `-- name: MessageAuthors :many
+SELECT message_id, channel_id, author_id FROM knowledge.message
+WHERE message_id = ANY ($1::bigint[])
+ORDER BY message_id
+`
+
+type MessageAuthorsRow struct {
+	MessageID MessageID
+	ChannelID ChannelID
+	AuthorID  AuthorID
+}
+
+// Who wrote each of these messages, for those that are stored.
+func (q *Queries) MessageAuthors(ctx context.Context, messageIds []int64) ([]MessageAuthorsRow, error) {
+	rows, err := q.db.Query(ctx, messageAuthors, messageIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MessageAuthorsRow
+	for rows.Next() {
+		var i MessageAuthorsRow
+		if err := rows.Scan(&i.MessageID, &i.ChannelID, &i.AuthorID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const messagesByID = `-- name: MessagesByID :many
 SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
 FROM knowledge.message m
@@ -472,18 +571,25 @@ func (q *Queries) MessagesByID(ctx context.Context, arg MessagesByIDParams) ([]M
 const nearbyMessages = `-- name: NearbyMessages :many
 SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
 FROM knowledge.message m
-WHERE m.channel_id = $1
-  AND m.created_at BETWEEN $2::timestamptz AND $3::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
-ORDER BY abs(extract(epoch FROM m.created_at - $4::timestamptz))
-LIMIT $5
+JOIN (SELECT c.message_id, d.distance,
+             row_number() OVER (PARTITION BY c.author_id ORDER BY d.distance, c.message_id) AS nth
+      FROM knowledge.message c
+      CROSS JOIN LATERAL (SELECT abs(extract(epoch FROM c.created_at - $1::timestamptz)) AS distance) d
+      WHERE c.channel_id = $2
+        AND c.created_at BETWEEN $3::timestamptz AND $4::timestamptz
+        AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = c.author_id)
+     ) near ON near.message_id = m.message_id
+WHERE near.nth <= $5::int
+ORDER BY near.distance, m.message_id
+LIMIT $6
 `
 
 type NearbyMessagesParams struct {
+	Around    time.Time
 	ChannelID ChannelID
 	Earliest  time.Time
 	Latest    time.Time
-	Around    time.Time
+	PerAuthor int32
 	RowLimit  int32
 }
 
@@ -497,13 +603,14 @@ type NearbyMessagesRow struct {
 }
 
 // The conversation around a match: what was posted in the same channel
-// shortly before and after it.
+// shortly before and after it, with at most per_author messages from anyone.
 func (q *Queries) NearbyMessages(ctx context.Context, arg NearbyMessagesParams) ([]NearbyMessagesRow, error) {
 	rows, err := q.db.Query(ctx, nearbyMessages,
+		arg.Around,
 		arg.ChannelID,
 		arg.Earliest,
 		arg.Latest,
-		arg.Around,
+		arg.PerAuthor,
 		arg.RowLimit,
 	)
 	if err != nil {
@@ -672,6 +779,7 @@ SELECT
     EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = $1) AS opted_out,
     EXISTS (SELECT 1 FROM knowledge.member_purge p
             WHERE p.author_id = $1 AND p.purged_through >= $2::timestamptz) AS purged,
+    EXISTS (SELECT 1 FROM knowledge.blocked_member b WHERE b.author_id = $1) AS blocked,
     EXISTS (SELECT 1 FROM knowledge.withheld_message d WHERE d.message_id = $3) AS withheld,
     EXISTS (SELECT 1 FROM knowledge.deleted_channel c
             WHERE c.channel_id = ANY($4::bigint[])) AS channel_deleted
@@ -687,6 +795,7 @@ type RemovalsCoveringParams struct {
 type RemovalsCoveringRow struct {
 	OptedOut       bool
 	Purged         bool
+	Blocked        bool
 	Withheld       bool
 	ChannelDeleted bool
 }
@@ -703,6 +812,7 @@ func (q *Queries) RemovalsCovering(ctx context.Context, arg RemovalsCoveringPara
 	err := row.Scan(
 		&i.OptedOut,
 		&i.Purged,
+		&i.Blocked,
 		&i.Withheld,
 		&i.ChannelDeleted,
 	)
@@ -740,19 +850,27 @@ func (q *Queries) SaveBackfillProgress(ctx context.Context, arg SaveBackfillProg
 
 const searchMessages = `-- name: SearchMessages :many
 SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
-FROM knowledge.message m,
-     (SELECT replace(plainto_tsquery('english', $1::text)::text, '&', '|')::tsquery AS terms) q
-WHERE to_tsvector('english', m.content) @@ q.terms
-  AND (m.channel_id = ANY ($2::bigint[])
-       OR m.parent_channel_id = ANY ($2::bigint[]))
-  AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
-ORDER BY ts_rank(to_tsvector('english', m.content), q.terms) DESC, m.created_at DESC
-LIMIT $3
+FROM knowledge.message m
+JOIN (SELECT c.message_id, r.rank,
+             row_number() OVER (PARTITION BY c.author_id
+                                ORDER BY r.rank DESC, c.created_at DESC, c.message_id DESC) AS nth
+      FROM knowledge.message c
+      CROSS JOIN (SELECT replace(plainto_tsquery('english', $1::text)::text, '&', '|')::tsquery AS terms) q
+      CROSS JOIN LATERAL (SELECT ts_rank(to_tsvector('english', c.content), q.terms) AS rank) r
+      WHERE to_tsvector('english', c.content) @@ q.terms
+        AND (c.channel_id = ANY ($2::bigint[])
+             OR c.parent_channel_id = ANY ($2::bigint[]))
+        AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = c.author_id)
+     ) best ON best.message_id = m.message_id
+WHERE best.nth <= $3::int
+ORDER BY best.rank DESC, m.created_at DESC, m.message_id DESC
+LIMIT $4
 `
 
 type SearchMessagesParams struct {
 	Question   string
 	ChannelIds []int64
+	PerAuthor  int32
 	RowLimit   int32
 }
 
@@ -768,9 +886,15 @@ type SearchMessagesRow struct {
 // Messages sharing a word stem with the question, best match first. The
 // question's words are OR-ed, because a chat answer rarely repeats every word
 // of the question. Only the given channels (and threads under them) are
-// searched, and never a member who opted out.
+// searched, and never a member who opted out. Each author gives at most
+// per_author matches, so one member's messages cannot crowd out the others'.
 func (q *Queries) SearchMessages(ctx context.Context, arg SearchMessagesParams) ([]SearchMessagesRow, error) {
-	rows, err := q.db.Query(ctx, searchMessages, arg.Question, arg.ChannelIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, searchMessages,
+		arg.Question,
+		arg.ChannelIds,
+		arg.PerAuthor,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -794,4 +918,23 @@ func (q *Queries) SearchMessages(ctx context.Context, arg SearchMessagesParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const unblockMember = `-- name: UnblockMember :execrows
+DELETE FROM knowledge.blocked_member
+WHERE author_id = $1 AND blocked_at < $2::timestamptz
+`
+
+type UnblockMemberParams struct {
+	AuthorID    AuthorID
+	UnblockedAt time.Time
+}
+
+// An unblock from before the latest block is out of date and removes nothing.
+func (q *Queries) UnblockMember(ctx context.Context, arg UnblockMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, unblockMember, arg.AuthorID, arg.UnblockedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

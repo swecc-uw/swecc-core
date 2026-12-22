@@ -15,7 +15,7 @@ type Health struct {
 	WatchedChannels   int  `json:"watched_channels"`
 }
 
-// httpServer answers /health, and /ask and /backfill/progress for the bot.
+// httpServer answers /health, and /ask, /backfill/progress and /moderation for the bot.
 func httpServer(consumer *Consumer, policy CapturePolicy, store MessageStore, ask AskService) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
@@ -24,6 +24,8 @@ func httpServer(consumer *Consumer, policy CapturePolicy, store MessageStore, as
 	})
 	mux.HandleFunc("POST /ask", askHandler(ask))
 	mux.Handle("GET /backfill/progress", backfillProgressHandler(policy, store))
+	mux.Handle("GET /moderation", moderationHandler(store))
+	mux.Handle("GET /moderation/blocked", blockedHandler(store))
 	return &http.Server{Addr: healthAddress, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }
 

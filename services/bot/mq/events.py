@@ -15,6 +15,8 @@ class DiscordEventType(str, Enum):
     CHANNEL_DELETE = "channel_delete"
     KNOWLEDGE_OPT_OUT = "knowledge_opt_out"
     KNOWLEDGE_OPT_IN = "knowledge_opt_in"
+    KNOWLEDGE_BLOCK = "knowledge_block"
+    KNOWLEDGE_UNBLOCK = "knowledge_unblock"
     MEMBER_LEAVE = "member_leave"
     MESSAGE_BACKFILL = "message_backfill"
     KNOWLEDGE_BACKFILL_CHECKPOINT = "knowledge_backfill_checkpoint"
@@ -65,6 +67,21 @@ class KnowledgePreferenceEvent:
     discord_id: int
     requested_at: str
     event_type: DiscordEventType
+
+
+@dataclass
+class KnowledgeBlockEvent:
+    discord_id: int
+    officer_id: int
+    requested_at: str
+    event_type: DiscordEventType = DiscordEventType.KNOWLEDGE_BLOCK
+
+
+@dataclass
+class KnowledgeUnblockEvent:
+    discord_id: int
+    requested_at: str
+    event_type: DiscordEventType = DiscordEventType.KNOWLEDGE_UNBLOCK
 
 
 @dataclass

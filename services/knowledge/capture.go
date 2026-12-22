@@ -13,17 +13,19 @@ type Outcome interface {
 type Applied string
 
 const (
-	Stored        Applied = "stored"
-	AlreadyStored Applied = "already_stored"
-	Edited        Applied = "edited"
-	EditIgnored   Applied = "edit_ignored"
-	Deleted       Applied = "deleted"
-	DeleteIgnored Applied = "delete_ignored"
-	OptInApplied  Applied = "opted_in"
-	OptInIgnored  Applied = "opt_in_ignored"
-	OptInTooSoon  Applied = "opt_in_too_soon"
-	Checkpointed  Applied = "checkpointed"
-	OptInOutdated Applied = "opt_in_outdated"
+	Stored         Applied = "stored"
+	AlreadyStored  Applied = "already_stored"
+	Edited         Applied = "edited"
+	EditIgnored    Applied = "edit_ignored"
+	Deleted        Applied = "deleted"
+	DeleteIgnored  Applied = "delete_ignored"
+	OptInApplied   Applied = "opted_in"
+	OptInIgnored   Applied = "opt_in_ignored"
+	OptInTooSoon   Applied = "opt_in_too_soon"
+	Checkpointed   Applied = "checkpointed"
+	OptInOutdated  Applied = "opt_in_outdated"
+	Unblocked      Applied = "unblocked"
+	UnblockIgnored Applied = "unblock_ignored"
 )
 
 func (a Applied) String() string { return string(a) }
@@ -39,6 +41,7 @@ type PurgeReason string
 const (
 	PurgedOptedOut   PurgeReason = "opted_out"
 	PurgedLeftServer PurgeReason = "left_server"
+	PurgedBlocked    PurgeReason = "blocked"
 )
 
 type Purged struct {
@@ -77,6 +80,12 @@ func (c CaptureService) Handle(ctx context.Context, event Event) (Outcome, error
 	case MemberLeft:
 		removed, err := c.Store.Leave(ctx, e.AuthorID, e.LeftAt)
 		return Purged{PurgedLeftServer, removed}, err
+	case MemberBlocked:
+		removed, err := c.Store.Block(ctx, e.AuthorID, e.BlockedBy, e.RequestedAt)
+		return Purged{PurgedBlocked, removed}, err
+	case MemberUnblocked:
+		lifted, err := c.Store.Unblock(ctx, e.AuthorID, e.RequestedAt)
+		return either(lifted, Unblocked, UnblockIgnored), err
 	case BackfillCheckpoint:
 		if !c.Policy.Watches(e.ChannelID, e.ParentChannelID) {
 			return Skipped{ChannelNotWatched}, nil
@@ -108,6 +117,7 @@ var insertOutcomes = map[InsertResult]Outcome{
 	PostedBeforeAuthorWasPurged: Skipped{PostedBeforePurge},
 	MessageWithheld:             Skipped{RemovedBeforeArrival},
 	ChannelIsDeleted:            Skipped{InDeletedChannel},
+	AuthorIsBlocked:             Skipped{AuthorBlocked},
 }
 
 func either(condition bool, yes, no Applied) Applied {

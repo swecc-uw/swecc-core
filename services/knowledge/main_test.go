@@ -80,7 +80,7 @@ func createDatabaseIfMissing(ctx context.Context, name string) error {
 	return err
 }
 
-const emptyEveryTable = "TRUNCATE knowledge.message, knowledge.opt_out, knowledge.withheld_message, knowledge.member_purge, knowledge.backfill_progress, knowledge.deleted_channel, knowledge.ask"
+const emptyEveryTable = "TRUNCATE knowledge.message, knowledge.opt_out, knowledge.withheld_message, knowledge.member_purge, knowledge.backfill_progress, knowledge.deleted_channel, knowledge.ask, knowledge.blocked_member"
 
 // emptyStore returns a store over the test database with every table emptied.
 func emptyStore(t *testing.T) MessageStore {
