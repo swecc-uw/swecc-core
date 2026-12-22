@@ -33,6 +33,8 @@ class AsyncRabbitConsumer:
         # connection state
         self._connection = None
         self._channel = None
+        # the connection a channel is being opened on, until that channel is open
+        self._opening_on = None
         self._closing = False
         self._consumer_tag = None
 
@@ -45,23 +47,33 @@ class AsyncRabbitConsumer:
             self._connection = None
             raise
 
+        # the health monitor may call this before the first channel has opened
+        if self._connection and self._opening_on is self._connection:
+            return
+
         self.open_channel()
 
     def open_channel(self):
         LOGGER.info(f"Creating a new channel for {self._queue}")
         if self._connection:
             self._connection.channel(on_open_callback=self.on_channel_open)
+            self._opening_on = self._connection
         else:
             LOGGER.warning(f"Connection is not open for {self._queue}")
 
     def on_channel_open(self, channel):
         LOGGER.info(f"Channel opened for {self._queue}")
         self._channel = channel
+        self._opening_on = None
         self._channel.add_on_close_callback(self.on_channel_closed)
         self.setup_exchange(self._exchange)
 
     def on_channel_closed(self, channel, reason):
         LOGGER.warning(f"Channel was closed for {self._queue}: {reason}")
+        if channel is self._channel:
+            # the health monitor only reconnects a consumer that has no channel
+            self._channel = None
+            self._consumer_tag = None
 
     def setup_exchange(self, exchange_name):
         """declare exchange"""
@@ -133,22 +145,28 @@ class AsyncRabbitConsumer:
         else:
             LOGGER.warning(f"Channel is not open for consuming messages: {self._queue}")
 
-    def on_message(self, _unused_channel, basic_deliver, properties, body):
+    def on_message(self, channel, basic_deliver, properties, body):
         LOGGER.info(f"Received message # {basic_deliver.delivery_tag} on {self._queue}")
 
-        if self.message_callback:
-            asyncio.create_task(self._process_message(body, properties, basic_deliver.delivery_tag))
+        # process in event loop
+        asyncio.create_task(self._process_message(channel, basic_deliver, properties, body))
 
-    async def _process_message(self, body, properties, delivery_tag: int) -> None:
+    async def _process_message(self, channel, basic_deliver, properties, body):
+        """Runs the callback, then settles the message on the channel that delivered it."""
+        tag = basic_deliver.delivery_tag
         try:
-            await self.message_callback(body, properties)
-            if self._channel:
-                self._channel.basic_ack(delivery_tag)
+            if self.message_callback:
+                await self.message_callback(body, properties)
         except Exception:
             LOGGER.exception("Failed to process message on %s", self._queue)
-            if self._channel:
+            if channel.is_open:
                 # Do not requeue forever — the stale-run watchdog will rescue or fail.
-                self._channel.basic_nack(delivery_tag, requeue=False)
+                channel.basic_nack(tag, requeue=False)
+            return
+
+        # if the channel closed meanwhile, RabbitMQ has already taken the message back
+        if channel.is_open:
+            channel.basic_ack(tag)
 
     def stop_consuming(self):
         if self._channel:

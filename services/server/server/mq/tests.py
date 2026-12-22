@@ -544,6 +544,190 @@ class AsyncRabbitConsumerTests(unittest.TestCase):
 
 
 # ============================================================================
+# Recovery Tests
+# ============================================================================
+
+
+def opening(channel):
+    """A connection that opens this channel, and declares its exchange, a moment later."""
+    channel.exchange_declare.side_effect = lambda callback, **_: callback(None)
+    connection = MagicMock()
+    connection.channel.side_effect = lambda on_open_callback: (
+        asyncio.get_running_loop().call_soon(on_open_callback, channel)
+    )
+    return connection
+
+
+class ConsumerRecoveryTests(unittest.TestCase):
+    """How a consumer comes back after losing its channel, and when it settles a message"""
+
+    def setUp(self):
+        self.callback = AsyncMock()
+        self.channel = MagicMock()
+        self.consumer = AsyncRabbitConsumer(
+            amqp_url="amqp://test",
+            exchange="test-exchange",
+            exchange_type=ExchangeType.topic,
+            declare_exchange=True,
+            queue="test-queue",
+            routing_key="test.key",
+            callback=self.callback,
+        )
+
+    async def connect(self, connection):
+        with patch("mq.core.consumer.ConnectionManager") as manager:
+            manager.return_value.connect = AsyncMock(return_value=connection)
+            await self.consumer.connect()
+
+    async def deliver(self, redelivered=False):
+        delivery = MagicMock(delivery_tag=7, redelivered=redelivered)
+        await self.consumer._process_message(self.channel, delivery, None, b"body")
+
+    def test_closed_channel_is_forgotten(self):
+        self.consumer.on_channel_open(self.channel)
+
+        self.consumer.on_channel_closed(self.channel, "connection lost")
+
+        # the health monitor reconnects a consumer only if it has no channel
+        self.assertIsNone(self.consumer._channel)
+
+    def test_late_close_of_an_old_channel_keeps_the_new_one(self):
+        new = MagicMock()
+        self.consumer.on_channel_open(self.channel)
+        self.consumer.on_channel_open(new)
+
+        self.consumer.on_channel_closed(self.channel, "connection lost")
+
+        self.assertIs(self.consumer._channel, new)
+
+    @async_test
+    async def test_connect_while_opening_does_not_open_a_second_channel(self):
+        connection = MagicMock()
+
+        await self.connect(connection)
+        await self.connect(connection)
+
+        connection.channel.assert_called_once()
+
+    @async_test
+    async def test_connection_lost_while_opening_is_retried_on_the_new_one(self):
+        new = MagicMock()
+
+        await self.connect(MagicMock())
+        await self.connect(new)
+
+        new.channel.assert_called_once()
+
+    def test_messages_are_not_acknowledged_on_delivery(self):
+        self.consumer.on_channel_open(self.channel)
+
+        self.consumer.start_consuming()
+
+        self.assertIs(self.channel.basic_consume.call_args.kwargs["auto_ack"], False)
+
+    @async_test
+    async def test_message_is_acknowledged_after_its_handler(self):
+        self.callback.side_effect = lambda *_: self.channel.basic_ack.assert_not_called()
+
+        await self.deliver()
+
+        self.channel.basic_ack.assert_called_once_with(7)
+        self.channel.basic_nack.assert_not_called()
+
+    @async_test
+    async def test_failed_message_is_tried_once_more(self):
+        self.callback.side_effect = RuntimeError("handler failed")
+
+        await self.deliver()
+        self.channel.basic_nack.assert_called_once_with(7, requeue=True)
+        await self.deliver(redelivered=True)
+        self.channel.basic_nack.assert_called_with(7, requeue=False)
+        self.channel.basic_ack.assert_not_called()
+
+    @async_test
+    async def test_message_is_not_settled_on_a_closed_channel(self):
+        self.channel.is_open = False
+
+        await self.deliver()
+        self.callback.side_effect = RuntimeError("failed")
+        await self.deliver()
+
+        self.channel.basic_ack.assert_not_called()
+        self.channel.basic_nack.assert_not_called()
+
+
+class ProducerRecoveryTests(unittest.TestCase):
+    """How a producer comes back after losing its channel"""
+
+    def make_producer(self):
+        return AsyncRabbitProducer(
+            amqp_url="amqp://test",
+            exchange="test-exchange",
+            exchange_type=ExchangeType.topic,
+            routing_key="test.key",
+        )
+
+    @async_test
+    async def test_simultaneous_first_publishes_are_both_sent(self):
+        channel, producer = MagicMock(), self.make_producer()
+        connection = opening(channel)
+        with patch("mq.core.producer.ConnectionManager") as manager:
+            manager.return_value.connect = AsyncMock(return_value=connection)
+            sent = await asyncio.gather(producer.publish("a"), producer.publish("b"))
+
+        self.assertEqual(sent, [True, True])
+        self.assertEqual(channel.basic_publish.call_count, 2)
+        connection.channel.assert_called_once()
+
+    @async_test
+    async def test_producer_opens_a_new_channel_after_losing_its_own(self):
+        lost, new, producer = MagicMock(), MagicMock(), self.make_producer()
+        with patch("mq.core.producer.ConnectionManager") as manager:
+            manager.return_value.connect = AsyncMock(side_effect=[opening(lost), opening(new)])
+            await producer.publish("a")
+            producer.on_channel_closed(lost, "connection lost")
+            sent = await producer.publish("b")
+
+        self.assertTrue(sent)
+        new.basic_publish.assert_called_once()
+
+
+class ConnectionRecoveryTests(unittest.TestCase):
+    """How the shared connection is opened"""
+
+    def setUp(self):
+        ConnectionManager.instance = None
+
+    def tearDown(self):
+        ConnectionManager.instance = None
+
+    @async_test
+    async def test_simultaneous_connects_share_one_connection(self):
+        with patch("mq.core.connection_manager.AsyncioConnection") as connection:
+            connection.return_value.is_closed = False
+            connection.return_value.is_closing = False
+            manager = ConnectionManager()
+            connects = asyncio.gather(manager.connect(), manager.connect())
+            await asyncio.sleep(0.01)
+            manager.on_connection_open(connection.return_value)
+            first, second = await connects
+
+        connection.assert_called_once()
+        self.assertIs(first, connection.return_value)
+        self.assertIs(second, connection.return_value)
+
+    @async_test
+    async def test_failed_connection_is_not_kept(self):
+        with patch("mq.core.connection_manager.AsyncioConnection"):
+            manager = ConnectionManager()
+            connect = asyncio.ensure_future(manager.connect())
+            await asyncio.sleep(0.01)
+            manager.on_connection_open_error(None, "refused")
+
+            self.assertIsNone(await connect)
+
+
+# ============================================================================
 # SynchronousRabbitProducer Tests
 # ============================================================================
 
@@ -612,6 +796,20 @@ class SynchronousRabbitProducerTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(producer.host, "rabbitmq-host")
+
+    @patch("mq.core.synchronous_producer.pika.BlockingConnection")
+    def test_publish_works_once_rabbitmq_is_back(self, mock_blocking_connection):
+        """Test a first connection that failed does not break later publishes"""
+        connection = MagicMock()
+        connection.is_closed = False
+        connection.channel.return_value.is_closed = False
+        mock_blocking_connection.side_effect = [ConnectionError("RabbitMQ is down"), connection]
+        with self.assertRaises(ConnectionError):
+            SynchronousRabbitProducer()
+
+        SynchronousRabbitProducer().publish("test.key", "body")
+
+        connection.channel.return_value.basic_publish.assert_called_once()
 
     @patch.dict(os.environ, {"RABBIT_HOST": "test-host"})
     @patch("mq.core.synchronous_producer.pika.BlockingConnection")
