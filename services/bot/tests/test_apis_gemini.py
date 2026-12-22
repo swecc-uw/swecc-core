@@ -1,10 +1,97 @@
 """Tests for GeminiAPI."""
 
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+import asyncio
+import time
+from unittest.mock import AsyncMock, Mock, patch
 
+import aiohttp
 import pytest
-import requests
-from APIs.GeminiAPI import GeminiAPI, Metadata
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from APIs.GeminiAPI import FAILED_RESPONSE_MESSAGE, GeminiAPI, Metadata
+
+
+class FakeAI:
+    """The AI service's inference routes, with its in-memory configs and results."""
+
+    def __init__(self):
+        self.configs = {}
+        self.completions = []
+        self.requests = 0
+        self.polls_until_done = 0
+        self.result = {"status": "success", "result": "Response: hi"}
+        self.result_status = 200
+        self.config_status = 200
+        self.hang = asyncio.Event()
+        self.hang.set()
+
+    def restart(self):
+        self.configs.clear()
+
+    async def config(self, request):
+        self.requests += 1
+        await self.hang.wait()
+        if self.config_status == 200:
+            self.configs.setdefault(request.match_info["key"], await request.json())
+        return web.json_response({}, status=self.config_status)
+
+    async def complete(self, request):
+        self.requests += 1
+        self.completions.append((request.match_info["key"], await request.json()))
+        return web.json_response({"request_id": "req-1"}, status=202)
+
+    async def status(self, request):
+        self.requests += 1
+        if self.completions[-1][0] not in self.configs:
+            return web.json_response({"status": "error", "error": "no config"}, status=500)
+        if self.polls_until_done:
+            self.polls_until_done -= 1
+            return web.json_response({"status": "in_progress"})
+        return web.json_response(self.result, status=self.result_status)
+
+
+@pytest.fixture
+async def ai():
+    fake = FakeAI()
+    app = web.Application()
+    app.router.add_post("/inference/{key}/config", fake.config)
+    app.router.add_post("/inference/{key}/complete", fake.complete)
+    app.router.add_get("/inference/status/{request_id}", fake.status)
+    async with TestServer(app) as server:
+        fake.url = str(server.make_url("")).rstrip("/")
+        yield fake
+        fake.hang.set()
+
+
+def discord_message(content, role_id=789012, bot=False):
+    message = Mock()
+    message.content = content
+    message.author.bot = bot
+    message.author.roles = [Mock(id=role_id)]
+    message.channel.id = 123456
+    message.channel.send = AsyncMock()
+    return message
+
+
+async def longest_stall(coro):
+    """Run coro and return the longest time the event loop went without running."""
+    longest = 0.0
+
+    async def tick():
+        nonlocal longest
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.01)
+            now = time.monotonic()
+            longest = max(longest, now - last)
+            last = now
+
+    ticker = asyncio.create_task(tick())
+    await asyncio.sleep(0)
+    await coro
+    await asyncio.sleep(0.02)
+    ticker.cancel()
+    return longest
 
 
 class TestMetadata:
@@ -63,7 +150,6 @@ class TestGeminiAPI:
         assert api.url == "http://test-ai:8008"
         assert api.max_context_length == 2000
         assert api.context_invalidation_time_seconds == 600
-        assert isinstance(api.session, requests.Session)
 
     def test_init_with_custom_params(self):
         """Test API initialization with custom parameters."""
@@ -180,186 +266,102 @@ class TestGeminiAPI:
         # Assert
         assert result == "NO"
 
-    def test_initialize_config(self, api):
-        """Test configuration initialization."""
-        # Arrange
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=False)
+    @pytest.fixture
+    def connected(self, api, ai):
+        api.url = ai.url
+        api.polling_interval = 0.01
+        return api
 
-        # Act
-        with patch.object(api.session, "post", return_value=mock_response) as mock_post:
-            api.initialize_config()
+    async def test_question_is_answered(self, connected, ai):
+        message = discord_message("rusty what is a mutex")
 
-        # Assert
-        mock_post.assert_called_once()
-        call_args = mock_post.call_args
-        assert "swecc-bot" in call_args[0][0]
-        assert "json" in call_args[1]
+        await connected.process_message_event(message)
 
-    def test_initialize_config_handles_error(self, api):
-        """Test configuration initialization handles errors."""
-        # Arrange
-        mock_response = Mock()
-        mock_response.status_code = 500
-        mock_response.text = "Internal Server Error"
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=False)
-
-        # Act
-        with patch.object(api.session, "post", return_value=mock_response):
-            api.initialize_config()  # Should not raise, just log error
-
-        # Assert - no exception raised
-
-    def test_request_completion_success(self, api):
-        """Test successful completion request."""
-        # Arrange
-        mock_response = Mock()
-        mock_response.status_code = 202
-        mock_response.json.return_value = {"request_id": "test-request-123"}
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=False)
-        metadata = Metadata(is_authorized=True, author="test_user")
-
-        # Act
-        with patch.object(api.session, "post", return_value=mock_response) as mock_post:
-            result = api.request_completion(
-                "test message",
-                metadata,
-                "test-key",
-                system_instruction=api.policy_instruction(True),
-            )
-
-        # Assert
-        assert result == "test-request-123"
-        body = mock_post.call_args.kwargs["json"]
-        assert body["message"] == "test message"
+        message.channel.send.assert_awaited_once_with("hi")
+        key, body = ai.completions[0]
+        assert key == "swecc-bot"
+        assert body["message"] == "what is a mutex"
         assert body["metadata"]["is_authorized"] is True
-        assert body["system_instruction"] == api.AUTHORIZED_INSTRUCTION
-        assert "is_authorized" not in body["message"]
+        assert body["system_instruction"] == connected.AUTHORIZED_INSTRUCTION
+        assert ai.configs[key]["system_instruction"] == connected.generate_system_instruction()
 
-    def test_request_completion_failure(self, api):
-        """Test failed completion request."""
-        # Arrange
-        mock_response = Mock()
-        mock_response.status_code = 500
-        mock_response.text = "Server Error"
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=False)
-        metadata = Metadata(is_authorized=True, author="test_user")
+    @pytest.mark.parametrize(
+        "message",
+        [discord_message("good morning"), discord_message("rusty hi", bot=True)],
+        ids=["ordinary", "from a bot"],
+    )
+    async def test_other_messages_do_not_contact_the_ai_service(self, connected, ai, message):
+        await connected.process_message_event(message)
 
-        # Act
-        with patch.object(api.session, "post", return_value=mock_response):
-            result = api.request_completion("test message", metadata, "test-key")
+        assert ai.requests == 0
+        message.channel.send.assert_not_awaited()
 
-        # Assert
-        assert result is None
+    async def test_event_loop_keeps_running_while_the_model_works(self, connected, ai):
+        ai.polls_until_done = 3
+        connected.polling_interval = 0.3
+        message = discord_message("rusty hi")
 
-    def test_poll_for_response_success(self, api):
-        """Test successful polling for response."""
-        # Arrange
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {"status": "success", "result": "Response: Test response"}
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=False)
+        stall = await longest_stall(connected.process_message_event(message))
 
-        # Act
-        with patch.object(api.session, "get", return_value=mock_response):
-            result = api.poll_for_response("test-request-123")
+        message.channel.send.assert_awaited_once_with("hi")
+        assert stall < 0.25
 
-        # Assert
-        assert result == "Test response"
+    async def test_unresponsive_service_times_out_without_blocking(self, connected, ai):
+        ai.hang.clear()
+        connected.request_timeout = aiohttp.ClientTimeout(total=0.5)
+        message = discord_message("rusty hi")
 
-    def test_poll_for_response_pending_then_success(self, api):
-        """Test polling with pending status then success."""
-        # Arrange
-        pending_response = Mock()
-        pending_response.status_code = 200
-        pending_response.json.return_value = {"status": "pending"}
-        pending_response.__enter__ = Mock(return_value=pending_response)
-        pending_response.__exit__ = Mock(return_value=False)
+        stall = await longest_stall(connected.process_message_event(message))
 
-        success_response = Mock()
-        success_response.status_code = 200
-        success_response.json.return_value = {
-            "status": "success",
-            "result": "Response: Final response",
-        }
-        success_response.__enter__ = Mock(return_value=success_response)
-        success_response.__exit__ = Mock(return_value=False)
+        message.channel.send.assert_awaited_once_with(FAILED_RESPONSE_MESSAGE)
+        assert stall < 0.25
 
-        # Act
-        with patch.object(api.session, "get", side_effect=[pending_response, success_response]):
-            result = api.poll_for_response("test-request-123")
+    async def test_service_restart_between_questions(self, connected, ai):
+        for _ in range(2):
+            message = discord_message("rusty hi")
+            await connected.process_message_event(message)
+            message.channel.send.assert_awaited_once_with("hi")
+            assert await connected.process_timeline_message("OA 1/1", True, "u") == "hi"
+            ai.restart()
 
-        # Assert
-        assert result == "Final response"
+    async def test_unreachable_service_gives_a_reply(self, api, unused_tcp_port):
+        api.url = f"http://127.0.0.1:{unused_tcp_port}"
+        message = discord_message("rusty hi")
 
-    def test_poll_for_response_timeout(self, api):
-        """Test polling timeout."""
-        # Arrange
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {"status": "pending"}
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=False)
+        await api.process_message_event(message)
 
-        # Act
-        with (
-            patch.object(api.session, "get", return_value=mock_response),
-            patch("APIs.GeminiAPI.sleep"),
-        ):
-            result = api.poll_for_response("test-request-123")
+        message.channel.send.assert_awaited_once_with(FAILED_RESPONSE_MESSAGE)
 
-        # Assert
-        assert "Request failed" in result
+    async def test_rejected_config_stops_the_request(self, connected, ai):
+        ai.config_status = 500
 
-    def test_poll_for_response_error_status(self, api):
-        """Test polling with error status."""
-        # Arrange
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {"status": "error"}
-        mock_response.__enter__ = Mock(return_value=mock_response)
-        mock_response.__exit__ = Mock(return_value=False)
+        result = await connected.get_welcome_message("TestUser", "1")
 
-        # Act
-        with patch.object(api.session, "get", return_value=mock_response):
-            result = api.poll_for_response("test-request-123")
+        assert result == FAILED_RESPONSE_MESSAGE
+        assert ai.completions == []
 
-        # Assert
-        assert "Error occurred" in result
+    async def test_model_failure(self, connected, ai):
+        ai.result, ai.result_status = {"status": "error", "error": "upstream"}, 500
 
-    @pytest.mark.asyncio
-    async def test_get_welcome_message(self, api):
-        """Test getting welcome message."""
-        # Arrange
-        mock_init_response = Mock()
-        mock_init_response.status_code = 200
-        mock_init_response.__enter__ = Mock(return_value=mock_init_response)
-        mock_init_response.__exit__ = Mock(return_value=False)
+        assert await connected.get_welcome_message("TestUser", "1") == FAILED_RESPONSE_MESSAGE
 
-        mock_completion_response = Mock()
-        mock_completion_response.status_code = 202
-        mock_completion_response.json.return_value = {"request_id": "req-welcome"}
-        mock_completion_response.__enter__ = Mock(return_value=mock_completion_response)
-        mock_completion_response.__exit__ = Mock(return_value=False)
+    async def test_error_status(self, connected, ai):
+        ai.result = {"status": "error"}
 
-        mock_poll_response = Mock()
-        mock_poll_response.status_code = 200
-        mock_poll_response.json.return_value = {"status": "success", "result": "Welcome to SWECC!"}
-        mock_poll_response.__enter__ = Mock(return_value=mock_poll_response)
-        mock_poll_response.__exit__ = Mock(return_value=False)
+        assert "Error occurred" in await connected.get_welcome_message("TestUser", "1")
 
-        # Act
-        with patch.object(
-            api.session, "post", side_effect=[mock_init_response, mock_completion_response]
-        ):
-            with patch.object(api.session, "get", return_value=mock_poll_response):
-                result = await api.get_welcome_message("TestUser", "123456789")
+    async def test_polling_gives_up(self, connected, ai):
+        ai.polls_until_done = 100
+        connected.max_tries = 3
 
-        # Assert
-        assert result == "Welcome to SWECC!"
+        assert await connected.get_welcome_message("TestUser", "1") == FAILED_RESPONSE_MESSAGE
+
+    async def test_get_welcome_message(self, connected, ai):
+        ai.result = {"status": "success", "result": "Welcome to SWECC!"}
+
+        assert await connected.get_welcome_message("TestUser", "123456789") == "Welcome to SWECC!"
+
+        key, body = ai.completions[0]
+        assert key == "welcome_message"
+        assert body["needs_context"] is False
+        assert "<@123456789>" in body["message"]
