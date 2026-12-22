@@ -70,6 +70,33 @@ Notes on reading these:
   dropped connection. Zig was started and dropped: it has no maintained Postgres or AMQP
   client, so everything went through translated C headers.
 
+## Building the Blood image faster
+
+Times in seconds on one 4-core sandbox (2026-12-22), with base images already pulled.
+
+| | Clean build | Rebuild after a one-file change |
+|---|---|---|
+| Blood, first Dockerfile | 34 | 16 |
+| Blood, builder image already there | 20 | |
+| Blood, builder image and compile cache | | 3 |
+| Go | 15 | 14 |
+| Go, with a build cache mount (tried, not kept) | | 2 |
+| C++ | 19 | 13 |
+
+Of the first Dockerfile's 34 seconds, about 14 to 16 installed Clang, lld and Git, 3 fetched
+packages, 1 ran the tests and 14 compiled. To use a prebuilt builder:
+
+```bash
+docker build --target builder -t knowledge-blood-builder prototypes/knowledge-blood
+docker build --build-context builder=docker-image://knowledge-blood-builder \
+  -t knowledge-blood prototypes/knowledge-blood
+```
+
+The builder is 1.17 GB, so pulling it onto a new machine takes back some of the gain; that was
+not measured. On a machine that has built the image before, Docker's layer cache already holds
+it. Cache mounts live on the machine that builds, so a fresh CI runner starts without them, and
+`--no-cache` ignores them.
+
 ## Running it
 
 ```bash

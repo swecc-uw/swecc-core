@@ -8,19 +8,27 @@ ADD --checksum=sha256:$BLOOD_SHA256 \
     /tmp/blood.tar.gz
 RUN mkdir /blood && tar -xzf /tmp/blood.tar.gz -C /blood
 
-FROM debian:trixie-slim AS build
+# Everything that does not depend on the source. Build it once and push it, and a machine with an
+# empty cache can pull it instead: see "Building" in ../README.md.
+FROM debian:trixie-slim AS builder
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang git lld
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang git lld \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=toolchain /blood /opt/blood
 
+ENV PATH="/opt/blood:$PATH"
+
+FROM builder AS build
+
 WORKDIR /src
 
-COPY package.blood package.lock ./
-RUN /opt/blood/blood pkg fetch
-
-COPY *.blood ./
-RUN /opt/blood/blood test && /opt/blood/blood build knowledge.main -o /knowledge
+COPY package.blood package.lock *.blood ./
+# /src/.blood holds the fetched packages and what the compiler already checked, and
+# /root/.cache/blood the compiled objects. An empty mount only makes the build slower.
+RUN --mount=type=cache,id=knowledge-blood-store,target=/src/.blood,sharing=locked \
+    --mount=type=cache,id=knowledge-blood-objects,target=/root/.cache/blood,sharing=locked \
+    blood pkg fetch && blood test && blood build knowledge.main -o /knowledge
 
 # The binary needs glibc and nothing else.
 FROM busybox:1.37-glibc
