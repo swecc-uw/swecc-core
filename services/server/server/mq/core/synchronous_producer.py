@@ -18,7 +18,6 @@ class SynchronousRabbitProducer:
             return
 
         self.host = os.getenv("RABBIT_HOST", "rabbitmq-host")
-        self._initialized = True
 
         # Connection parameters with heartbeat and retry settings
         self.connection_params = pika.ConnectionParameters(
@@ -31,6 +30,8 @@ class SynchronousRabbitProducer:
 
         self._connection = pika.BlockingConnection(self.connection_params)
         self._channel = self._connection.channel()
+        # only now, so that if RabbitMQ is down the next publish tries again
+        self._initialized = True
 
     def __new__(cls):
         if not cls._instance:

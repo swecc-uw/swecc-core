@@ -113,7 +113,7 @@ class RabbitMQManager:
         queue: str,
         routing_key: str,
         exchange_type: ExchangeType = ExchangeType.topic,
-        prefetch_count: int = 1,
+        prefetch_count: int = 10,  # how many resume reviews may run at once
     ) -> AsyncRabbitConsumer:
         if name in self.consumers:
             raise ValueError(f"Consumer with name '{name}' already exists")

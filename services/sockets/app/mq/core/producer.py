@@ -6,6 +6,7 @@ from .connection_manager import ConnectionManager
 LOGGER = logging.getLogger(__name__)
 
 MAX_RETRIES = 3
+CHANNEL_TIMEOUT_SECONDS = 10
 
 
 class AsyncRabbitProducer:
@@ -22,12 +23,19 @@ class AsyncRabbitProducer:
         self._channel = None
         self._connected = False
         self._ready = asyncio.Event()
+        self._connecting = None
 
     async def connect(self, loop=None):
 
         if self._connected:
             return self._connection
 
+        # callers that arrive during an attempt share it instead of opening another channel
+        if self._connecting is None or self._connecting.done():
+            self._connecting = asyncio.ensure_future(self._connect(loop))
+        return await asyncio.shield(self._connecting)
+
+    async def _connect(self, loop):
         self._ready.clear()
 
         self._connection = await ConnectionManager(loop=loop).connect()
@@ -36,11 +44,14 @@ class AsyncRabbitProducer:
         if not self._connection:
             LOGGER.error(f"Failed to create connection for producer {self._exchange}")
             return False
-        self._connected = True
         self.open_channel()
 
-        await self._ready.wait()
+        await asyncio.wait_for(self._ready.wait(), CHANNEL_TIMEOUT_SECONDS)
+        if not self._channel:
+            LOGGER.error(f"Channel closed while opening for producer {self._exchange}")
+            return False
 
+        self._connected = True
         return self._connection
 
     def open_channel(self):
@@ -56,7 +67,13 @@ class AsyncRabbitProducer:
 
     def on_channel_closed(self, channel, reason):
         LOGGER.warning(f"Channel was closed for producer {self._exchange}: {reason}")
+        if channel is not self._channel:
+            return
         self._channel = None
+        # without this, connect() would keep returning early and never open a new channel
+        self._connected = False
+        # wakes a connect() that is still waiting for this channel
+        self._ready.set()
 
     def setup_exchange(self):
         LOGGER.info(f"Declaring exchange: {self._exchange}")

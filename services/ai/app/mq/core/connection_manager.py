@@ -25,8 +25,16 @@ class ConnectionManager:
         self._url = self._build_amqp_url()
         self.initialized = True
         self._loop = loop
+        self._connecting = None
 
     async def connect(self):
+        """Returns the shared connection, or None if RabbitMQ cannot be reached."""
+        # callers that arrive during an attempt share it, so only one connection is ever opened
+        if self._connecting is None or self._connecting.done():
+            self._connecting = asyncio.ensure_future(self._connect())
+        return await asyncio.shield(self._connecting)
+
+    async def _connect(self):
         logger.info(f"Connecting to {self._url}.")
 
         try:
@@ -46,7 +54,7 @@ class ConnectionManager:
 
             await self._ready.wait()
 
-            self._connection = future_connection
+            self._connection = future_connection if self._connected else None
             return self._connection
         except Exception as e:
             logger.error(f"Failed to create connection: {str(e)}")
@@ -55,13 +63,13 @@ class ConnectionManager:
 
     def on_connection_open(self, connection):
         logger.info(f"Connection opened for {self._url}")
-        self._ready.set()
         self._connected = True
+        self._ready.set()
 
     def on_connection_open_error(self, connection, err):
         logger.error(f"Failed to open connection: {err}")
-        self._ready.set()
         self._connected = False
+        self._ready.set()
 
     def _build_amqp_url(self) -> str:
         user = os.getenv("AI_RABBIT_USER", "guest")
