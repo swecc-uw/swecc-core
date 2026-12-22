@@ -83,7 +83,7 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 | `channels.go` | What happens when a channel or thread is deleted |
 | `capture.go` | What each event does and the outcome that is logged |
 | `backfill.go` | `GET /backfill/progress`, which the bot reads before a backfill |
-| `consumer.go` | RabbitMQ: one event at a time, reconnects by itself |
+| `consumer.go` | RabbitMQ: one event at a time, reconnects by itself; drops an event whose data Postgres can never store |
 | `store.go` | Transactions around the generated queries |
 | `queries.sql`, `migrations/` | All SQL. `db/` is generated from them, see below |
 | `admin.go`, `health.go`, `migrate.go` | Admin commands, `/health`, migrations |
