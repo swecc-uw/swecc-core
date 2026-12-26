@@ -1,10 +1,13 @@
 -- Every query the service runs. `make generate` turns this file into typed Go
 -- functions in db/, checked against the tables in migrations/.
 
+-- Inserts nothing when the message's channel, or its thread's parent, was deleted.
 -- name: InsertMessage :execrows
 INSERT INTO knowledge.message
     (message_id, channel_id, parent_channel_id, reply_to_id, author_id, content, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+SELECT @message_id, @channel_id, @parent_channel_id, @reply_to_id, @author_id, @content, @created_at
+WHERE NOT EXISTS (SELECT 1 FROM knowledge.deleted_channel d
+                  WHERE d.channel_id IN (@channel_id, @parent_channel_id))
 ON CONFLICT (message_id) DO NOTHING;
 
 -- name: EditMessage :execrows
@@ -18,6 +21,20 @@ DELETE FROM knowledge.message WHERE message_id = $1;
 
 -- name: DeleteMessagesByAuthor :execrows
 DELETE FROM knowledge.message WHERE author_id = $1;
+
+-- A channel's messages include those in the threads under it.
+-- name: DeleteMessagesByChannel :execrows
+DELETE FROM knowledge.message
+WHERE channel_id = @channel_id OR parent_channel_id = @channel_id;
+
+-- name: RememberDeletedChannel :exec
+INSERT INTO knowledge.deleted_channel (channel_id)
+VALUES ($1)
+ON CONFLICT (channel_id) DO NOTHING;
+
+-- name: IsAnyChannelDeleted :one
+SELECT EXISTS (SELECT 1 FROM knowledge.deleted_channel
+               WHERE channel_id = ANY(@channel_ids::bigint[]));
 
 -- name: GetMessage :one
 SELECT * FROM knowledge.message WHERE message_id = $1;

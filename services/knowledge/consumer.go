@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -15,10 +17,14 @@ const (
 	queue    = "knowledge.discord-message"
 )
 
+// dataException is the class of SQLSTATE codes for values Postgres cannot take.
+const dataException = "22"
+
 var routingKeys = []string{
 	"discord.message",
 	"discord.message.edit",
 	"discord.message.delete",
+	"discord.channel.delete",
 	"discord.knowledge.opt_out",
 	"discord.knowledge.opt_in",
 	"discord.member.leave",
@@ -49,9 +55,14 @@ type Consumer struct {
 	Handler    EventHandler
 	RetryDelay time.Duration
 	connected  atomic.Bool
+	started    atomic.Bool
 }
 
 func (c *Consumer) Connected() bool { return c.connected.Load() }
+
+// Started reports whether the consumer has reached its queue at least once. It
+// stays true when RabbitMQ is lost later.
+func (c *Consumer) Started() bool { return c.started.Load() }
 
 // Run consumes until ctx ends. amqp091-go does not reconnect by itself, so
 // each lost connection starts a new session after RetryDelay.
@@ -101,17 +112,16 @@ func (c *Consumer) session(ctx context.Context) error {
 		return err
 	}
 	c.connected.Store(true)
+	c.started.Store(true)
 	slog.Info("consuming", "routing_keys", strings.Join(routingKeys, ", "), "exchange", exchange)
-	closed := connection.NotifyClose(make(chan *amqp.Error, 1))
+	closed := channel.NotifyClose(make(chan *amqp.Error, 1))
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case err := <-closed:
-			return err
 		case delivery, open := <-deliveries:
 			if !open {
-				return <-closed
+				return deliveriesEnded(closed)
 			}
 			if err := c.OnDelivery(ctx, amqpDelivery{delivery}); err != nil {
 				return err
@@ -120,7 +130,30 @@ func (c *Consumer) session(ctx context.Context) error {
 	}
 }
 
-// OnDelivery applies one delivery and settles it. The error it returns is a
+// deliveriesEnded says why no more events will arrive. The channel or its
+// connection closed, or RabbitMQ cancelled only the consumer, as it does when
+// the queue is deleted: then both stay open and nothing else reports it.
+func deliveriesEnded(closed <-chan *amqp.Error) error {
+	select {
+	case reason := <-closed:
+		if reason != nil {
+			return reason
+		}
+	default:
+	}
+	return errors.New("RabbitMQ cancelled the consumer")
+}
+
+// refusedByPostgres reports whether the event's own data is the problem, for
+// example a NUL character in the text. Such an event fails every time, and
+// as events are applied one at a time, retrying it would block all others.
+func refusedByPostgres(err error) bool {
+	var refusal *pgconn.PgError
+	return errors.As(err, &refusal) && strings.HasPrefix(refusal.Code, dataException)
+}
+
+// OnDelivery applies one delivery and settles it. An event that failed for a
+// passing reason goes back to the queue to be tried again. The error it returns is a
 // failure to settle, which ends the session.
 func (c *Consumer) OnDelivery(ctx context.Context, delivery Delivery) error {
 	event, err := ParseEvent(delivery.Body())
@@ -129,6 +162,10 @@ func (c *Consumer) OnDelivery(ctx context.Context, delivery Delivery) error {
 		return delivery.Reject(false)
 	}
 	outcome, err := c.Handler.Handle(ctx, event)
+	if refusedByPostgres(err) {
+		slog.Error("dropping event Postgres refuses", "event_type", event.Type(), "subject", event.Subject(), "error", err)
+		return delivery.Reject(false)
+	}
 	if err != nil {
 		slog.Error("could not apply event", "event_type", event.Type(), "subject", event.Subject(), "error", err)
 		select {

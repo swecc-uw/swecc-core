@@ -63,6 +63,9 @@ func (c CaptureService) Handle(ctx context.Context, event Event) (Outcome, error
 	case MessageDeleted:
 		deleted, err := c.Store.Delete(ctx, e.MessageID)
 		return either(deleted, Deleted, DeleteIgnored), err
+	case ChannelDeleted:
+		removed, err := c.Store.DeleteChannel(ctx, e.ChannelID)
+		return Purged{PurgedWithChannel, removed}, err
 	case MemberOptedOut:
 		removed, err := c.Store.OptOut(ctx, e.AuthorID, e.RequestedAt)
 		return Purged{PurgedOptedOut, removed}, err
@@ -94,7 +97,15 @@ func (c CaptureService) create(ctx context.Context, event MessageCreated) (Outco
 		return Skipped{AuthorOptedOut}, nil
 	}
 	stored, err := c.Store.Insert(ctx, event)
-	return either(stored, Stored, AlreadyStored), err
+	if err != nil || stored {
+		return Stored, err
+	}
+	// Nothing was inserted: already stored, or its channel is gone.
+	inDeleted, err := c.Store.InDeletedChannel(ctx, event)
+	if inDeleted {
+		return Skipped{InDeletedChannel}, err
+	}
+	return AlreadyStored, err
 }
 
 func either(condition bool, yes, no Applied) Applied {

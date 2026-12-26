@@ -8,7 +8,8 @@ import (
 const (
 	botMessage = `{"discord_id": 4410, "channel_id": 88421, "content": "got my invite 9 days after",
 		"event_type": "message", "message_id": 1295550012345, "created_at": "2026-10-14T21:07:44+00:00",
-		"parent_channel_id": null, "reply_to_id": null, "author_is_bot": false, "author_verified": true,
+		"parent_channel_id": null, "in_private_thread": false, "reply_to_id": null,
+		"author_is_bot": false, "author_verified": true,
 		"author_joined_at": "2025-09-01T00:00:00+00:00"}`
 	botEdit = `{"message_id": 1295550012345, "channel_id": 88421, "content": "9 days",
 		"edited_at": "2026-10-14T22:00:00+00:00", "event_type": "message_edit"}`
@@ -53,6 +54,7 @@ func TestMessagePayloadKeepsItsIDsAndZone(t *testing.T) {
 func TestPayloadsTheServiceCannotTrustAreRejected(t *testing.T) {
 	payloads := map[string]string{
 		"message from a bot that predates the new fields": `{"discord_id": 4410, "channel_id": 88421, "content": "hi", "event_type": "message"}`,
+		"message silent on whether its thread is private": strings.Replace(botMessage, `"in_private_thread": false, `, "", 1),
 		"unrelated event type":                            strings.Replace(botMessage, `"message"`, `"reaction_add"`, 1),
 		"timestamp without a zone":                        strings.Replace(botMessage, "21:07:44+00:00", "21:07:44", 1),
 		"opt-out that names no member":                    `{"event_type": "knowledge_opt_out"}`,

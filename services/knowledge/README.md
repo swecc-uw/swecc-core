@@ -1,10 +1,11 @@
 # swecc-knowledge
 
-Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit, delete, opt-out and leave events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
+Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit, delete, channel delete, opt-out and leave events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
 
 A message is stored when all of these hold:
 
 - its channel, or the parent channel of its thread, is listed in `KNOWLEDGE_CHANNEL_IDS`
+- it is not in a private thread
 - its author is not a bot, holds the verified role, and joined at least `KNOWLEDGE_MINIMUM_MEMBERSHIP_DAYS` days before posting
 - its author has not opted out
 - it has text
@@ -26,6 +27,16 @@ The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOL
 
 The requests travel through the same queue as messages and are applied in order, so a message sent before an opt-out cannot be stored after it. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
 
+When RabbitMQ is unreachable, the bot keeps deletes and leaves in memory and sends them once it is back; restarting the bot before then loses them. An opt-out or opt-in is not kept: the member is told it was not recorded and can try again. The bot declares this service's queue too, so these events are held even if RabbitMQ restarts or this service has not started yet.
+
+## Deleted channels and threads
+
+Discord documents a single delete event for a deleted channel, thread or forum post, and none for the messages in it. The bot passes that event on, and the service removes every stored message in the channel and in the threads under it. It also records the ID in `knowledge.deleted_channel`, so a message that arrives later, for example from the queue, is not stored.
+
+Deleting a thread that was started from a message leaves that message in place, on Discord and here.
+
+A deletion that happens while the bot is offline is not seen; apply it with `channel-deleted`.
+
 ## Layout
 
 The service is one Go program. Go 1.26 or newer is the only thing to install.
@@ -34,10 +45,11 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 |---|---|
 | `main.go` | Command line: `serve` (default), `migrate`, `admin`, `health` |
 | `settings.go` | Environment variables |
-| `events.go` | The six event types and strict parsing of what the bot sends |
+| `events.go` | The event types and strict parsing of what the bot sends |
 | `policy.go` | The rules above |
+| `channels.go` | What happens when a channel or thread is deleted |
 | `capture.go` | What each event does and the outcome that is logged |
-| `consumer.go` | RabbitMQ: one event at a time, reconnects by itself |
+| `consumer.go` | RabbitMQ: one event at a time, reconnects by itself; drops an event whose data Postgres can never store |
 | `store.go` | Transactions around the generated queries |
 | `queries.sql`, `migrations/` | All SQL. `db/` is generated from them, see below |
 | `admin.go`, `health.go`, `migrate.go` | Admin commands, `/health`, migrations |
@@ -60,6 +72,10 @@ Run `make help` in this directory for the full list.
 From the repo root, `./s/ci/lint.sh knowledge`, `./s/ci/test.sh knowledge`, `./run_tests.sh knowledge` and `make test-knowledge` all work.
 
 Tests need Postgres and RabbitMQ on localhost and create the `swecc_test` database if it is missing. `KNOWLEDGE_TEST_DB_HOST`, `KNOWLEDGE_TEST_DB_NAME` and `KNOWLEDGE_TEST_RABBIT_HOST` override the defaults. Because of that dependency, `./run_tests.sh` with no arguments does not include this service.
+
+## Health
+
+`GET /health` on port 8012 answers 503 until the service has reached its queue in RabbitMQ once, and 200 from then on. A wrong RabbitMQ login or host therefore shows up as a failed start. Losing RabbitMQ later keeps the 200, because the service reconnects by itself every second and a restart would not help. The body has the state right now: `consumer_connected` is false while RabbitMQ is unreachable, and `watched_channels` is how many channels are captured. `/knowledge health` in the container exits 0 on a 200.
 
 ## SQL
 
@@ -99,6 +115,7 @@ There is no admin page for these tables, so the service ships a command line for
 | `make admin a='delete MESSAGE_ID'` | Remove one message |
 | `make admin a='purge-author AUTHOR_ID --yes'` | Remove every message by one author |
 | `make admin a='opt-outs'` | Members who opted out and when, most recent first |
+| `make admin a='channel-deleted CHANNEL_ID --yes'` | Treat a channel or thread as deleted on Discord: remove its messages and never store more from it |
 
 In production, run it inside the container: `docker exec <container> /knowledge admin stats`.
 
