@@ -21,7 +21,7 @@ const usage = `usage: knowledge [command]
   serve            apply migrations, then consume events and answer /health (default)
   migrate          apply migrations and exit
   admin <command>  inspect or remove stored messages; "knowledge admin" lists the commands
-  health           exit 0 when the running service answers /health`
+  health           exit 0 when the running service is healthy`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

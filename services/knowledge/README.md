@@ -75,6 +75,10 @@ From the repo root, `./s/ci/lint.sh knowledge`, `./s/ci/test.sh knowledge`, `./r
 
 Tests need Postgres and RabbitMQ on localhost and create the `swecc_test` database if it is missing. `KNOWLEDGE_TEST_DB_HOST`, `KNOWLEDGE_TEST_DB_NAME` and `KNOWLEDGE_TEST_RABBIT_HOST` override the defaults. Because of that dependency, `./run_tests.sh` with no arguments does not include this service.
 
+## Health
+
+`GET /health` on port 8012 answers 503 until the service has reached its queue in RabbitMQ once, and 200 from then on. A wrong RabbitMQ login or host therefore shows up as a failed start. Losing RabbitMQ later keeps the 200, because the service reconnects by itself every second and a restart would not help. The body has the state right now: `consumer_connected` is false while RabbitMQ is unreachable, and `watched_channels` is how many channels are captured. `/knowledge health` in the container exits 0 on a 200.
+
 ## SQL
 
 Queries are checked against the tables before the service is built, so a misspelled column or a wrong type is a build error and not a failure in production.
