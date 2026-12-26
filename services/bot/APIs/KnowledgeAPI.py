@@ -39,13 +39,19 @@ class BlockedMember:
     blocked_by: int
 
 
+def auth_headers(api_key: str) -> Dict[str, str]:
+    """What the knowledge service requires on every route but /health."""
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
 class KnowledgeAPI:
-    def __init__(self, url: str):
+    def __init__(self, url: str, api_key: str):
         self.url = url.rstrip("/")
+        self._headers = auth_headers(api_key)
 
     async def _get(self, path: str, params: Sequence[Tuple[str, str]] = ()) -> Any:
         timeout = aiohttp.ClientTimeout(total=10)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with aiohttp.ClientSession(timeout=timeout, headers=self._headers) as session:
             async with session.get(f"{self.url}{path}", params=list(params)) as response:
                 response.raise_for_status()
                 return await response.json()

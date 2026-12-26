@@ -74,6 +74,7 @@ func acmeThread(t *testing.T, store MessageStore) {
 func testAsk(t *testing.T, model *fakeModel) AskService {
 	now := postedAt.Add(30 * 24 * time.Hour)
 	return AskService{
+		Policy:           testSettings.Policy,
 		Store:            emptyStore(t),
 		Answerer:         model,
 		Limits:           AskLimits{Cooldown: time.Minute, MemberDaily: 3, ServerDaily: 5},
@@ -99,7 +100,8 @@ func ask(t *testing.T, service AskService, question string, changes ...func(*Ask
 
 func sourceIDs(t *testing.T, store MessageStore, question string, channels ...db.ChannelID) []db.MessageID {
 	t.Helper()
-	sources, err := store.FindSources(t.Context(), question, channels, defaultSearchLimits)
+	scope := SearchScope{Readable: channels, Watched: []db.ChannelID{watchedChannel, privateChannel}}
+	sources, err := store.FindSources(t.Context(), question, scope, defaultSearchLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +154,46 @@ func TestSearchReadsOnlyTheGivenChannelsAndTheirThreads(t *testing.T) {
 	})
 	expectIDs(t, "watched channel", sourceIDs(t, store, "Acme", watchedChannel), 2)
 	expectIDs(t, "no channels", sourceIDs(t, store, "Acme"))
+}
+
+// Channel 70002 was captured once and is no longer on the list. Its messages
+// are still stored, and the bot, which does not know the list, still asks for it.
+func TestAnswersLeaveOutAChannelThatIsNoLongerCaptured(t *testing.T) {
+	const stopped db.ChannelID = 70002
+	model := &fakeModel{reply: "A member said so [1]."}
+	service := testAsk(t, model)
+	readable := func(r *AskRequest) { r.ChannelIDs = []db.ChannelID{watchedChannel, stopped} }
+	threadOf := func(thread, parent db.ChannelID) func(*MessageCreated) {
+		return func(e *MessageCreated) { e.ChannelID, e.ParentChannelID = thread, new(parent) }
+	}
+	said(t, service.Store, 1, author, "Acme pays well", in(stopped))
+	said(t, service.Store, 2, author, "Acme pays badly", threadOf(98, stopped))
+	expect(t, "only leftovers", ask(t, service, "Acme?", readable).Status, NothingFound)
+	expect(t, "model calls", model.calls, 0)
+
+	// The reply points at a leftover message, which must not come along either.
+	said(t, service.Store, 3, otherAuthor, "Acme replied in a week", threadOf(99, watchedChannel), func(e *MessageCreated) {
+		e.ReplyToID = new(db.MessageID(1))
+	})
+	response := ask(t, service, "Acme?", readable, func(r *AskRequest) { r.AskerID = 5151 })
+	expect(t, "status", response.Status, Answered)
+	expect(t, "source", response.Sources[0].MessageID, 3)
+	expect(t, "leftovers in the prompt", strings.Contains(model.prompt, "pays"), false)
+	expect(t, "leftover is still stored", stored(t, service.Store, 1) != nil, true)
+}
+
+// An officer can put a single thread on the capture list. The bot names only
+// its parent channel, which is not on the list itself.
+func TestAThreadCapturedOnItsOwnIsSearched(t *testing.T) {
+	const parent, thread db.ChannelID = 70003, 70004
+	model := &fakeModel{reply: "A member said so [1]."}
+	service := testAsk(t, model)
+	service.Policy.WatchedChannels = map[db.ChannelID]struct{}{thread: {}}
+	inThread := func(e *MessageCreated) { e.ChannelID, e.ParentChannelID = thread, new(parent) }
+	said(t, service.Store, 1, author, "Acme pays well", inThread)
+	readable := func(r *AskRequest) { r.ChannelIDs = []db.ChannelID{parent} }
+	expect(t, "status", ask(t, service, "Acme?", readable).Status, Answered)
+	expect(t, "model calls", model.calls, 1)
 }
 
 func TestSearchNeverReturnsAMemberWhoOptedOut(t *testing.T) {
@@ -455,10 +497,15 @@ func TestAskOverHTTP(t *testing.T) {
 	model := &fakeModel{reply: "A member reported 9 days [2]."}
 	service := testAsk(t, model)
 	acmeThread(t, service.Store)
-	server := httptest.NewServer(httpServer(&Consumer{}, testSettings.Policy, service.Store, service).Handler)
+	server := httptest.NewServer(httpServer(&Consumer{}, testSettings.Policy, service.Store, service, testKey).Handler)
 	defer server.Close()
 	post := func(body string) (int, string) {
-		response, err := http.Post(server.URL+"/ask", "application/json", strings.NewReader(body))
+		request, err := http.NewRequest(http.MethodPost, server.URL+"/ask", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+testKey)
+		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}

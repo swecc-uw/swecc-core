@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -21,7 +22,7 @@ const usage = `usage: knowledge [command]
   serve            apply migrations, then consume events and answer /health, /ask and /backfill/progress (default)
   migrate          apply migrations and exit
   admin <command>  inspect or remove stored messages; "knowledge admin" lists the commands
-  health           exit 0 when the running service answers /health`
+  health           exit 0 when the running service is healthy`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -76,6 +77,9 @@ func run(ctx context.Context, arguments []string) error {
 const askTimeout = 70 * time.Second
 
 func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
+	if settings.APIKey == "" {
+		slog.Warn("KNOWLEDGE_API_KEY is not set: messages are captured, but every route except /health is refused")
+	}
 	store := NewMessageStore(pool)
 	consumer := &Consumer{
 		URL:        settings.AMQPURL,
@@ -89,6 +93,7 @@ func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 	}()
 
 	ask := AskService{
+		Policy:           settings.Policy,
 		Store:            store,
 		Answerer:         AIAnswerer{URL: settings.AIURL, Client: &http.Client{Timeout: 60 * time.Second}},
 		Limits:           settings.AskLimits,
@@ -97,7 +102,7 @@ func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 		Timeout:          askTimeout,
 		Now:              time.Now,
 	}
-	server := httpServer(consumer, settings.Policy, store, ask)
+	server := httpServer(consumer, settings.Policy, store, ask, settings.APIKey)
 	go func() {
 		<-ctx.Done()
 		_ = server.Shutdown(context.Background())

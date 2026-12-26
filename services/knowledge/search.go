@@ -41,6 +41,13 @@ var defaultSearchLimits = SearchLimits{
 	MaxPerAuthor:     4,
 }
 
+// SearchScope says which channels one question may read. A message counts when
+// its channel, or the channel its thread is in, is in both lists.
+type SearchScope struct {
+	Readable []db.ChannelID // what everyone who sees the answer can read
+	Watched  []db.ChannelID // what is captured now; others may still have messages stored
+}
+
 func channelInts(channels []db.ChannelID) []int64 {
 	ids := make([]int64, len(channels))
 	for i, channel := range channels {
@@ -52,13 +59,15 @@ func channelInts(channels []db.ChannelID) []int64 {
 // FindSources returns the messages that best match the question, each with the
 // message it replies to and the conversation around it, oldest first. A chat
 // answer ("9 days for me") often shares no word with the question, so the
-// surrounding messages matter as much as the match. Only the given channels and
-// their threads are read, and nothing by a member who opted out. The limits
-// per author keep one member's messages from being most of what the model sees.
-func (s MessageStore) FindSources(ctx context.Context, question string, channels []db.ChannelID, limits SearchLimits) ([]Source, error) {
-	allowed := channelInts(channels)
+// surrounding messages matter as much as the match. Only the channels in
+// scope and their threads are read, and nothing by a member who opted out.
+// The limits per author keep one member's messages from being most of what the
+// model sees.
+func (s MessageStore) FindSources(ctx context.Context, question string, scope SearchScope, limits SearchLimits) ([]Source, error) {
+	readable, watched := channelInts(scope.Readable), channelInts(scope.Watched)
 	matches, err := s.queries.SearchMessages(ctx, db.SearchMessagesParams{
-		Question: question, ChannelIds: allowed, PerAuthor: limits.MatchesPerAuthor, RowLimit: limits.Matches,
+		Question: question, ChannelIds: readable, WatchedIds: watched,
+		PerAuthor: limits.MatchesPerAuthor, RowLimit: limits.Matches,
 	})
 	if err != nil || len(matches) == 0 {
 		return nil, err
@@ -82,7 +91,7 @@ func (s MessageStore) FindSources(ctx context.Context, question string, channels
 		}
 	}
 	if len(parents) > 0 {
-		rows, err := s.queries.MessagesByID(ctx, db.MessagesByIDParams{MessageIds: parents, ChannelIds: allowed})
+		rows, err := s.queries.MessagesByID(ctx, db.MessagesByIDParams{MessageIds: parents, ChannelIds: readable, WatchedIds: watched})
 		if err != nil {
 			return nil, err
 		}
@@ -118,12 +127,14 @@ func (s MessageStore) FindSources(ctx context.Context, question string, channels
 // SourcesUnchanged reports whether every source is still stored with the same
 // text and may still be read: not deleted, edited or purged, and not by a
 // member who has since opted out.
-func (s MessageStore) SourcesUnchanged(ctx context.Context, sources []Source, channels []db.ChannelID) (bool, error) {
+func (s MessageStore) SourcesUnchanged(ctx context.Context, sources []Source, scope SearchScope) (bool, error) {
 	ids := make([]int64, len(sources))
 	for i, source := range sources {
 		ids[i] = int64(source.MessageID)
 	}
-	rows, err := s.queries.MessagesByID(ctx, db.MessagesByIDParams{MessageIds: ids, ChannelIds: channelInts(channels)})
+	rows, err := s.queries.MessagesByID(ctx, db.MessagesByIDParams{
+		MessageIds: ids, ChannelIds: channelInts(scope.Readable), WatchedIds: channelInts(scope.Watched),
+	})
 	if err != nil {
 		return false, err
 	}

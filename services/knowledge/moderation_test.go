@@ -140,7 +140,7 @@ func TestOneMembersSpamCannotCrowdOthersOutOfAnAnswer(t *testing.T) {
 	}
 	said(t, store, 41, otherAuthor, "I waited a while on Acme, about 12 days")
 
-	sources, err := store.FindSources(t.Context(), "How long does Acme take?", []db.ChannelID{watchedChannel}, defaultSearchLimits)
+	sources, err := store.FindSources(t.Context(), "How long does Acme take?", SearchScope{Readable: []db.ChannelID{watchedChannel}, Watched: []db.ChannelID{watchedChannel}}, defaultSearchLimits)
 	if err != nil {
 		t.Fatal(err)
 	}

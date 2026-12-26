@@ -1,7 +1,10 @@
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import discord
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from slash_commands import ask
 
 SWECC_SERVER = 123456789
@@ -83,7 +86,11 @@ async def test_answer_is_posted_in_a_thread_under_the_question(client, service):
     await ask.ask(ctx, "  How long does\nAcme take?  ")
 
     service.assert_awaited_once_with(
-        "http://knowledge:8012", MEMBER_ID, "How long does Acme take?", [CHANNEL_ID]
+        "http://knowledge:8012",
+        "test_knowledge_key",
+        MEMBER_ID,
+        "How long does Acme take?",
+        [CHANNEL_ID],
     )
     ctx.response.defer.assert_awaited_once_with(ephemeral=True)
     ctx.channel.send.assert_awaited_once_with(
@@ -273,7 +280,7 @@ async def test_the_channel_asked_in_decides_what_is_searched(client, service, mo
     await ask.ask(ctx, "how long did Acme take?")
 
     seen.assert_called_once_with(ctx.guild, VERIFIED_ROLE_ID, ctx.channel)
-    assert service.await_args.args[3] == [CHANNEL_ID]
+    assert service.await_args.args[4] == [CHANNEL_ID]
 
 
 def test_question_cannot_ping_or_format_and_long_thread_names_are_cut():
@@ -295,3 +302,26 @@ def test_answer_message_always_fits_in_one_discord_message():
     assert len(text) <= ask.MAX_MESSAGE_LENGTH
     assert text.startswith("a" * 1500 + "\n\nSources: [1](")
     assert text.endswith(ask.DISCLAIMER)
+
+
+async def test_request_carries_the_key_and_a_refused_one_raises():
+    async def answer(request):
+        if request.headers.get("Authorization") != "Bearer the-key":
+            return web.Response(status=401)
+        return web.json_response({"status": "nothing_found", "asked": await request.json()})
+
+    app = web.Application()
+    app.router.add_post("/ask", answer)
+    async with TestServer(app) as server:
+        url = str(server.make_url("/")).rstrip("/")
+        result = await ask.request_answer(url, "the-key", MEMBER_ID, "Acme?", [CHANNEL_ID])
+        for wrong in ("", "another"):
+            with pytest.raises(aiohttp.ClientResponseError) as refused:
+                await ask.request_answer(url, wrong, MEMBER_ID, "Acme?", [CHANNEL_ID])
+            assert refused.value.status == 401
+
+    assert result["asked"] == {
+        "asker_id": MEMBER_ID,
+        "question": "Acme?",
+        "channel_ids": [CHANNEL_ID],
+    }

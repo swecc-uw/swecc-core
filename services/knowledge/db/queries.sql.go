@@ -525,12 +525,15 @@ FROM knowledge.message m
 WHERE m.message_id = ANY ($1::bigint[])
   AND (m.channel_id = ANY ($2::bigint[])
        OR m.parent_channel_id = ANY ($2::bigint[]))
+  AND (m.channel_id = ANY ($3::bigint[])
+       OR m.parent_channel_id = ANY ($3::bigint[]))
   AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
 `
 
 type MessagesByIDParams struct {
 	MessageIds []int64
 	ChannelIds []int64
+	WatchedIds []int64
 }
 
 type MessagesByIDRow struct {
@@ -543,7 +546,7 @@ type MessagesByIDRow struct {
 }
 
 func (q *Queries) MessagesByID(ctx context.Context, arg MessagesByIDParams) ([]MessagesByIDRow, error) {
-	rows, err := q.db.Query(ctx, messagesByID, arg.MessageIds, arg.ChannelIds)
+	rows, err := q.db.Query(ctx, messagesByID, arg.MessageIds, arg.ChannelIds, arg.WatchedIds)
 	if err != nil {
 		return nil, err
 	}
@@ -861,16 +864,19 @@ JOIN (SELECT c.message_id, r.rank,
       WHERE to_tsvector('english', c.content) @@ q.terms
         AND (c.channel_id = ANY ($2::bigint[])
              OR c.parent_channel_id = ANY ($2::bigint[]))
+        AND (c.channel_id = ANY ($3::bigint[])
+             OR c.parent_channel_id = ANY ($3::bigint[]))
         AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = c.author_id)
      ) best ON best.message_id = m.message_id
-WHERE best.nth <= $3::int
+WHERE best.nth <= $4::int
 ORDER BY best.rank DESC, m.created_at DESC, m.message_id DESC
-LIMIT $4
+LIMIT $5
 `
 
 type SearchMessagesParams struct {
 	Question   string
 	ChannelIds []int64
+	WatchedIds []int64
 	PerAuthor  int32
 	RowLimit   int32
 }
@@ -887,12 +893,15 @@ type SearchMessagesRow struct {
 // Messages sharing a word stem with the question, best match first. The
 // question's words are OR-ed, because a chat answer rarely repeats every word
 // of the question. Only the given channels (and threads under them) are
-// searched, and never a member who opted out. Each author gives at most
-// per_author matches, so one member's messages cannot crowd out the others'.
+// searched, and never a member who opted out. A channel no longer on the watch
+// list keeps its stored messages, so watched_ids leaves those out. Each author
+// gives at most per_author matches, so one member's messages cannot crowd out the
+// others'.
 func (q *Queries) SearchMessages(ctx context.Context, arg SearchMessagesParams) ([]SearchMessagesRow, error) {
 	rows, err := q.db.Query(ctx, searchMessages,
 		arg.Question,
 		arg.ChannelIds,
+		arg.WatchedIds,
 		arg.PerAuthor,
 		arg.RowLimit,
 	)

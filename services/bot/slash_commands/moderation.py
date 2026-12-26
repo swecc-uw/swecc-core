@@ -450,7 +450,7 @@ def register(group: app_commands.Group, discord_client, context) -> None:
     global client, bot_context, knowledge_api
     client = discord_client
     bot_context = context
-    knowledge_api = KnowledgeAPI(context.knowledge_api_url)
+    knowledge_api = KnowledgeAPI(context.knowledge_api_url, context.knowledge_api_key)
 
     group.command(name="blocked", description="Officers: list blocked members and unblock them")(
         blocked

@@ -302,6 +302,7 @@ async def test_the_api_reads_what_the_service_sends():
         )
 
     async def blocked(request):
+        assert request.headers["Authorization"] == "Bearer the-key"
         row = {
             "author_id": 7,
             "blocked_at": "2026-12-22T05:00:00.123456Z",
@@ -317,7 +318,7 @@ async def test_the_api_reads_what_the_service_sends():
     site = web.TCPSite(runner, "127.0.0.1", 0)
     await site.start()
     try:
-        api = KnowledgeAPI(f"http://127.0.0.1:{runner.addresses[0][1]}")
+        api = KnowledgeAPI(f"http://127.0.0.1:{runner.addresses[0][1]}", "the-key")
         assert await api.moderation_status([1, 2], [7]) == ModerationStatus(
             {1: 7}, {7: AuthorStatus(4, True)}
         )

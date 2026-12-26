@@ -16,16 +16,28 @@ type Health struct {
 }
 
 // httpServer answers /health, and /ask, /backfill/progress and /moderation for the bot.
-func httpServer(consumer *Consumer, policy CapturePolicy, store MessageStore, ask AskService) *http.Server {
+//
+// /health answers 503 until the consumer has reached its queue once, so a
+// release with a wrong RabbitMQ setting is not taken for a working one. Losing
+// RabbitMQ later keeps the 200: the consumer reconnects by itself, a restart
+// would not help, and consumer_connected tells the current state. Every other
+// route needs the key.
+func httpServer(consumer *Consumer, policy CapturePolicy, store MessageStore, ask AskService, apiKey string) *http.Server {
+	keyed := http.NewServeMux()
+	keyed.HandleFunc("POST /ask", askHandler(ask))
+	keyed.Handle("GET /backfill/progress", backfillProgressHandler(policy, store))
+	keyed.Handle("GET /moderation", moderationHandler(store))
+	keyed.Handle("GET /moderation/blocked", blockedHandler(store))
+
 	mux := http.NewServeMux()
+	mux.Handle("/", requireKey(apiKey, keyed))
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if !consumer.Started() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 		_ = json.NewEncoder(w).Encode(Health{consumer.Connected(), len(policy.WatchedChannels)})
 	})
-	mux.HandleFunc("POST /ask", askHandler(ask))
-	mux.Handle("GET /backfill/progress", backfillProgressHandler(policy, store))
-	mux.Handle("GET /moderation", moderationHandler(store))
-	mux.Handle("GET /moderation/blocked", blockedHandler(store))
 	return &http.Server{Addr: healthAddress, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }
 
