@@ -648,6 +648,7 @@ async def test_backfill_events_leave_on_their_own_exchange_and_are_not_logged(ca
 
 async def test_service_answer_becomes_markers_by_channel():
     async def progress(request):
+        assert request.headers["Authorization"] == "Bearer the-key"
         assert request.query["channel_id"] == str(CHANNEL_ID)
         return web.json_response(
             {
@@ -664,7 +665,7 @@ async def test_service_answer_becomes_markers_by_channel():
     app = web.Application()
     app.router.add_get("/backfill/progress", progress)
     async with TestServer(app) as server:
-        state = await KnowledgeAPI(str(server.make_url("/"))).backfill_state(CHANNEL_ID)
+        state = await KnowledgeAPI(str(server.make_url("/")), "the-key").backfill_state(CHANNEL_ID)
 
     assert state == BackfillState(
         watched=True,

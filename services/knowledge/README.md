@@ -62,7 +62,7 @@ Only officers can run these, in the server, and one backfill runs at a time. The
 
 **Rate limits and failures.** discord.py waits out Discord's rate limits by itself, both per channel and global, and repeats the request. If a request still fails with a rate limit, a server error or a dropped connection, the bot waits 2, 4, 8, 16 and 32 seconds between further attempts and then ends the run as failed. Nothing is lost: run the command again and it continues. A message counts as sent only once RabbitMQ confirms that it holds it, so a RabbitMQ restart during a run loses nothing either.
 
-**Resuming.** After each page the bot sends a checkpoint behind that page's messages, and this service saves it in `knowledge.backfill_progress`, one row per channel and thread. Because events are applied in order, a saved checkpoint means the messages before it were handled. The next run asks `GET /backfill/progress?channel_id=ID` on port 8012 where each channel got to and continues from there, also after a bot restart. The bot finds the service at `KNOWLEDGE_API_URL` (default `http://knowledge:8012`, the service's name on the Swarm network and in the compose file). The answer holds IDs and counts only.
+**Resuming.** After each page the bot sends a checkpoint behind that page's messages, and this service saves it in `knowledge.backfill_progress`, one row per channel and thread. Because events are applied in order, a saved checkpoint means the messages before it were handled. The next run asks `GET /backfill/progress?channel_id=ID` on port 8012 where each channel got to and continues from there, also after a bot restart. The bot finds the service at `KNOWLEDGE_API_URL` (default `http://knowledge:8012`, the service's name on the Swarm network and in the compose file). The answer holds IDs and counts only, and is given only to a caller with the [key](#access).
 
 Backfill events travel on their own exchange, `swecc-knowledge-exchange`, into the same queue as live events. The bot logs every body that passes through `swecc-bot-exchange`, so history sent there would be copied into its log.
 
@@ -86,6 +86,7 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 | `consumer.go` | RabbitMQ: one event at a time, reconnects by itself; drops an event whose data Postgres can never store |
 | `store.go` | Transactions around the generated queries |
 | `queries.sql`, `migrations/` | All SQL. `db/` is generated from them, see below |
+| `api_key.go` | The key check in front of every route but `/health` |
 | `admin.go`, `health.go`, `migrate.go` | Admin commands, `/health`, migrations |
 | `spec/` | TLA+ model of the capture protocol, checked in CI |
 
@@ -108,6 +109,22 @@ Run `make help` in this directory for the full list.
 From the repo root, `./s/ci/lint.sh knowledge`, `./s/ci/test.sh knowledge`, `./run_tests.sh knowledge` and `make test-knowledge` all work.
 
 Tests need Postgres and RabbitMQ on localhost and create the `swecc_test` database if it is missing. `KNOWLEDGE_TEST_DB_HOST`, `KNOWLEDGE_TEST_DB_NAME` and `KNOWLEDGE_TEST_RABBIT_HOST` override the defaults. Because of that dependency, `./run_tests.sh` with no arguments does not include this service.
+
+## Access
+
+Every route except `/health` needs `Authorization: Bearer <KNOWLEDGE_API_KEY>`. The bot and this service read the same `KNOWLEDGE_API_KEY` from their environment. The check is there because other containers on the Swarm network can reach port 8012, and `bench-sandbox` is one of them and runs submitted code.
+
+| `KNOWLEDGE_API_KEY` | What happens |
+|---|---|
+| The same in both | The bot's requests are answered. |
+| Different, or missing in the bot | 401. The bot tells the officer or member that the service could not be reached. |
+| Missing in this service | 503 on every route except `/health`, and a warning at startup. Messages are still captured, and opt-outs and deletes still applied, because those arrive through RabbitMQ. |
+
+Make one with `openssl rand -hex 32`. In production it is a secret in `swecc-infra`, which writes it to both the `bot_env` and `knowledge_env` configs. To change it, set the new value there and deploy both services. The key is never logged.
+
+## Health
+
+`GET /health` on port 8012 answers 503 until the service has reached its queue in RabbitMQ once, and 200 from then on. A wrong RabbitMQ login or host therefore shows up as a failed start. Losing RabbitMQ later keeps the 200, because the service reconnects by itself every second and a restart would not help. The body has the state right now: `consumer_connected` is false while RabbitMQ is unreachable, and `watched_channels` is how many channels are captured. `/knowledge health` in the container exits 0 on a 200.
 
 ## SQL
 

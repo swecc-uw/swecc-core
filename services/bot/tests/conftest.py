@@ -30,6 +30,7 @@ def mock_env_vars(monkeypatch):
         "INTERNSHIP_CHANNEL_ID": "101010101",
         "OFF_TOPIC_CHANNEL_ID": "121212121",
         "AI_API_URL": "http://test-ai:8008",
+        "KNOWLEDGE_API_KEY": "test_knowledge_key",
     }
     for key, value in env_vars.items():
         monkeypatch.setenv(key, value)
