@@ -129,6 +129,13 @@ PY
     die "no env entries in $env_file"
   fi
 
+  if [[ "$svc" == "knowledge" ]]; then
+    # One update, so the new image never runs with the old env.
+    swarm_service_update_detached "$svc" "${update_args[@]}" "${env_rm[@]}" "${env_add[@]}"
+    swarm_resume_xtrace
+    return 0
+  fi
+
   # Image/resources first so a failed env sync does not block the rollout entirely.
   if ((${#update_args[@]} > 0)); then
     swarm_service_update_detached "$svc" "${update_args[@]}"
@@ -354,6 +361,10 @@ get_resource_limits() {
     scheduler)
       echo "CPU_LIMIT=0.01 MEMORY_LIMIT=64M CPU_RESERVE=0.01 MEMORY_RESERVE=32M"
       ;;
+    knowledge)
+      # A static Go binary: about 2 MB idle, under 10 MB under load.
+      echo "CPU_LIMIT=0.3 MEMORY_LIMIT=64M CPU_RESERVE=0.05 MEMORY_RESERVE=16M"
+      ;;
     *)
       echo "CPU_LIMIT=0.3 MEMORY_LIMIT=256M CPU_RESERVE=0.1 MEMORY_RESERVE=128M"
       ;;
@@ -396,6 +407,10 @@ swarm_update_order_for_service() {
   local svc="$1"
   case "$svc" in
     bench-sandbox|server)
+      echo "stop-first"
+      ;;
+    knowledge)
+      # Two consumers on the capture queue could apply a message after its author's opt-out.
       echo "stop-first"
       ;;
     bench-api|bench-worker)
@@ -564,6 +579,41 @@ wait_for_service_rollout() {
 
   swarm_dump_service_tasks "$svc"
   die "Service $svc rollout timed out after ${timeout_sec}s"
+}
+
+# Wait for Swarm's verdict on an update. A rolled-back service has running tasks too, so
+# counting them (as wait_for_service_rollout does) would report the failed release as deployed.
+wait_for_service_update_verdict() {
+  local svc="$1"
+  local timeout_sec="${2:-${DEPLOY_ROLLOUT_TIMEOUT_SEC:-600}}"
+  local elapsed=0
+  local update_state
+
+  log INFO "Waiting for the update of $svc to finish (timeout ${timeout_sec}s)..."
+  while [[ $elapsed -lt $timeout_sec ]]; do
+    update_state="$(docker service inspect "$svc" --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' 2>/dev/null)" || update_state=""
+    case "$update_state" in
+      completed)
+        log INFO "Service $svc update completed"
+        return 0
+        ;;
+      paused|rollback_*)
+        swarm_dump_service_tasks "$svc"
+        die "Service $svc update failed (update status: ${update_state})"
+        ;;
+      "")
+        # Swarm records no status when there was no task to replace; wait_for_service checks it.
+        if [[ $elapsed -ge 15 ]]; then
+          return 0
+        fi
+        ;;
+    esac
+    sleep 3
+    elapsed=$((elapsed + 3))
+  done
+
+  swarm_dump_service_tasks "$svc"
+  die "Service $svc update timed out after ${timeout_sec}s"
 }
 
 # Create a service without blocking on the first task (CLI can spin for 15+ min otherwise).

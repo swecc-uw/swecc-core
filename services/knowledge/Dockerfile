@@ -16,4 +16,7 @@ COPY --from=build /knowledge /knowledge
 USER 65534:65534
 EXPOSE 8012
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/knowledge", "health"]
+
 ENTRYPOINT ["/knowledge"]
