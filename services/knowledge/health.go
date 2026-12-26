@@ -15,10 +15,17 @@ type Health struct {
 	WatchedChannels   int  `json:"watched_channels"`
 }
 
+// healthServer answers 503 until the consumer has reached its queue once, so a
+// release with a wrong RabbitMQ setting is not taken for a working one. Losing
+// RabbitMQ later keeps the 200: the consumer reconnects by itself, a restart
+// would not help, and consumer_connected tells the current state.
 func healthServer(consumer *Consumer, watchedChannels int) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if !consumer.Started() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
 		_ = json.NewEncoder(w).Encode(Health{consumer.Connected(), watchedChannels})
 	})
 	return &http.Server{Addr: healthAddress, Handler: mux, ReadHeaderTimeout: 5 * time.Second}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -234,6 +235,16 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	eventually(t, "the other member's message", func() bool { return stored(t, store, 7) != nil })
 	expect(t, "opted-out member's message", stored(t, store, messageID), nil)
 
+	code, health := getHealth(t, consumer)
+	expect(t, "health code", code, http.StatusOK)
+	expect(t, "health", health, Health{ConsumerConnected: true, WatchedChannels: 1})
+
+	publish("discord.channel.delete", botChannelDelete)
+	eventually(t, "the channel purge", func() bool { return stored(t, store, 7) == nil })
+}
+
+func getHealth(t *testing.T, consumer *Consumer) (int, Health) {
+	t.Helper()
 	response := httptest.NewRecorder()
 	healthServer(consumer, len(testSettings.Policy.WatchedChannels)).Handler.
 		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
@@ -241,8 +252,36 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
 		t.Fatal(err)
 	}
-	expect(t, "health", health, Health{ConsumerConnected: true, WatchedChannels: 1})
+	return response.Code, health
+}
 
-	publish("discord.channel.delete", botChannelDelete)
-	eventually(t, "the channel purge", func() bool { return stored(t, store, 7) == nil })
+func TestHealthFailsWhileTheRabbitMQLoginIsWrong(t *testing.T) {
+	wrongLogin, err := url.Parse(testSettings.AMQPURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongLogin.User = url.UserPassword("guest", "not-the-password")
+	consumer := &Consumer{URL: wrongLogin.String(), RetryDelay: time.Millisecond}
+	if err := consumer.session(t.Context()); err == nil {
+		t.Fatal("RabbitMQ accepted the wrong password")
+	}
+	code, health := getHealth(t, consumer)
+	expect(t, "health code", code, http.StatusServiceUnavailable)
+	expect(t, "health", health, Health{ConsumerConnected: false, WatchedChannels: 1})
+}
+
+func TestHealthStaysGoodWhenRabbitMQIsLostLater(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	consumer := &Consumer{URL: testSettings.AMQPURL, Handler: testCapture(t), RetryDelay: time.Millisecond}
+	ended := make(chan struct{})
+	go func() {
+		consumer.Run(ctx)
+		close(ended)
+	}()
+	eventually(t, "the first connection", consumer.Connected)
+	stop()
+	<-ended
+	code, health := getHealth(t, consumer)
+	expect(t, "health code", code, http.StatusOK)
+	expect(t, "connected", health.ConsumerConnected, false)
 }
