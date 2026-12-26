@@ -32,6 +32,8 @@ var routingKeys = []string{
 	"discord.knowledge.opt_out",
 	"discord.knowledge.opt_in",
 	"discord.member.leave",
+	"discord.knowledge.block",
+	"discord.knowledge.unblock",
 }
 
 // EventHandler is what the consumer hands parsed events to.

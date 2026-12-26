@@ -28,6 +28,7 @@ type reference struct {
 	withheld map[db.MessageID]bool     // deleted, or edited before it arrived
 	purged   map[db.AuthorID]time.Time // nothing posted up to this time may be stored
 	gone     map[db.ChannelID]bool     // deleted channels and threads
+	blocked  map[db.AuthorID]time.Time
 }
 
 func newReference(policy CapturePolicy) *reference {
@@ -38,6 +39,7 @@ func newReference(policy CapturePolicy) *reference {
 		withheld: map[db.MessageID]bool{},
 		purged:   map[db.AuthorID]time.Time{},
 		gone:     map[db.ChannelID]bool{},
+		blocked:  map[db.AuthorID]time.Time{},
 	}
 }
 
@@ -52,9 +54,10 @@ func (r *reference) apply(event Event) {
 	switch e := event.(type) {
 	case MessageCreated:
 		_, optedOut := r.optedOut[e.AuthorID]
+		_, blocked := r.blocked[e.AuthorID]
 		_, present := r.messages[e.MessageID]
 		purged, everPurged := r.purged[e.AuthorID]
-		removed := optedOut || r.withheld[e.MessageID] || (everPurged && !e.CreatedAt.After(purged)) ||
+		removed := optedOut || blocked || r.withheld[e.MessageID] || (everPurged && !e.CreatedAt.After(purged)) ||
 			r.gone[e.ChannelID] || (e.ParentChannelID != nil && r.gone[*e.ParentChannelID])
 		if r.policy.Judge(e) == Eligible && !removed && !present {
 			r.messages[e.MessageID] = storedMessage{Author: e.AuthorID, Content: e.Content, CreatedAt: e.CreatedAt}
@@ -80,6 +83,17 @@ func (r *reference) apply(event Event) {
 		since, optedOut := r.optedOut[e.AuthorID]
 		if optedOut && e.RequestedAt.Sub(since) >= r.policy.OptInWait && e.RequestedAt.After(r.purged[e.AuthorID]) {
 			delete(r.optedOut, e.AuthorID)
+			r.purge(e.AuthorID, e.RequestedAt)
+		}
+	case MemberBlocked:
+		if e.RequestedAt.After(r.blocked[e.AuthorID]) {
+			r.blocked[e.AuthorID] = e.RequestedAt
+		}
+		r.purge(e.AuthorID, e.RequestedAt)
+		r.forget(e.AuthorID, func(storedMessage) bool { return true })
+	case MemberUnblocked:
+		if since, blocked := r.blocked[e.AuthorID]; blocked && e.RequestedAt.After(since) {
+			delete(r.blocked, e.AuthorID)
 			r.purge(e.AuthorID, e.RequestedAt)
 		}
 	case MemberLeft:
@@ -126,7 +140,7 @@ func anyEvent(policy CapturePolicy) *rapid.Generator[Event] {
 		// Minutes are coarse enough to repeat and to land on both sides of the opt-in wait.
 		at := postedAt.Add(time.Duration(rapid.IntRange(0, int(3*policy.OptInWait/time.Minute)).Draw(t, "minutes")) * time.Minute)
 		content := rapid.SampledFrom([]string{"first", "second", "third"}).Draw(t, "content")
-		switch rapid.SampledFrom([]string{"message", "message", "edit", "delete", "opt_out", "opt_in", "leave", "channel_delete"}).Draw(t, "type") {
+		switch rapid.SampledFrom([]string{"message", "message", "edit", "delete", "opt_out", "opt_in", "leave", "channel_delete", "block", "unblock"}).Draw(t, "type") {
 		case "message":
 			return created(inThread(threadOf(id), watchedChannel), func(e *MessageCreated) {
 				e.MessageID, e.AuthorID, e.Content, e.CreatedAt = id, authorOf(id), content, at
@@ -141,6 +155,10 @@ func anyEvent(policy CapturePolicy) *rapid.Generator[Event] {
 			return MemberOptedOut{AuthorID: member, RequestedAt: at}
 		case "opt_in":
 			return MemberOptedIn{AuthorID: member, RequestedAt: at}
+		case "block":
+			return MemberBlocked{AuthorID: member, BlockedBy: officer, RequestedAt: at}
+		case "unblock":
+			return MemberUnblocked{AuthorID: member, RequestedAt: at}
 		case "channel_delete":
 			// Mostly a thread: once the whole channel is gone, nothing more is stored.
 			if rapid.IntRange(1, 4).Draw(t, "whole channel") == 1 {
@@ -177,9 +195,16 @@ func TestTheDatabaseAlwaysMatchesEventsAppliedOnceInOrder(t *testing.T) {
 			if !maps.EqualFunc(optedOut, want.optedOut, time.Time.Equal) {
 				t.Fatalf("after %s delivered %d times: opted out %v, want %v", event.Type(), deliveries, optedOut, want.optedOut)
 			}
+			blocked := blockedInDatabase(ctx, t, capture.Store)
+			if !maps.EqualFunc(blocked, want.blocked, time.Time.Equal) {
+				t.Fatalf("after %s delivered %d times: blocked %v, want %v", event.Type(), deliveries, blocked, want.blocked)
+			}
 			for id, message := range messages {
 				if _, out := optedOut[message.Author]; out {
 					t.Fatalf("message %d is stored although member %d has opted out", id, message.Author)
+				}
+				if _, isBlocked := blocked[message.Author]; isBlocked {
+					t.Fatalf("message %d is stored although member %d is blocked", id, message.Author)
 				}
 			}
 		}
@@ -210,6 +235,18 @@ func databaseContents(ctx context.Context, t *rapid.T, store MessageStore) (map[
 	return messages, optedOut
 }
 
+func blockedInDatabase(ctx context.Context, t *rapid.T, store MessageStore) map[db.AuthorID]time.Time {
+	rows, err := store.BlockedMembers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := map[db.AuthorID]time.Time{}
+	for _, row := range rows {
+		blocked[row.AuthorID] = row.BlockedAt
+	}
+	return blocked
+}
+
 // The reference model is itself checked against the cases the spec names, so
 // that a mistake in it cannot hide the same mistake in the service.
 func TestReferenceModelFollowsTheSpec(t *testing.T) {
@@ -221,6 +258,9 @@ func TestReferenceModelFollowsTheSpec(t *testing.T) {
 
 	later := message
 	later.CreatedAt = onTime.RequestedAt.Add(time.Minute)
+
+	blocked := MemberBlocked{message.AuthorID, officer, postedAt}
+	lifted := MemberUnblocked{message.AuthorID, postedAt.Add(time.Minute)}
 
 	inAThread := message
 	inThread(threadOf(3), watchedChannel)(&inAThread)
@@ -243,6 +283,10 @@ func TestReferenceModelFollowsTheSpec(t *testing.T) {
 		{"deleting a thread removes its messages", []Event{inAThread, ChannelDeleted{threadOf(3)}}, nil, false},
 		{"a message is not stored after its channel's delete", []Event{ChannelDeleted{watchedChannel}, inAThread}, nil, false},
 		{"deleting another thread keeps it", []Event{inAThread, ChannelDeleted{threadOf(4)}}, []db.MessageID{3}, false},
+		{"a block purges", []Event{message, blocked}, nil, false},
+		{"nothing is stored while blocked", []Event{blocked, later}, nil, false},
+		{"an unblock lets later messages in", []Event{blocked, lifted, later}, []db.MessageID{3}, false},
+		{"an old message is not stored after the unblock", []Event{blocked, lifted, message}, nil, false},
 		{"an old message is not stored after the opt-in", []Event{optOut, onTime, message}, nil, false},
 	}
 	for _, c := range cases {
@@ -274,6 +318,7 @@ func TestAMessageRacingItsRemovalIsNeverLeftStored(t *testing.T) {
 	removals := map[string]func(context.Context, CaptureService, MessageCreated) error{
 		"opt-out":        event(func(m MessageCreated) Event { return MemberOptedOut{m.AuthorID, m.CreatedAt.Add(time.Minute)} }),
 		"leave":          event(func(m MessageCreated) Event { return MemberLeft{m.AuthorID, m.CreatedAt.Add(time.Minute)} }),
+		"block":          event(func(m MessageCreated) Event { return MemberBlocked{m.AuthorID, officer, m.CreatedAt.Add(time.Minute)} }),
 		"delete":         event(func(m MessageCreated) Event { return MessageDeleted{m.MessageID, m.ChannelID} }),
 		"thread delete":  event(func(m MessageCreated) Event { return ChannelDeleted{m.ChannelID} }),
 		"channel delete": event(func(m MessageCreated) Event { return ChannelDeleted{*m.ParentChannelID} }),
@@ -393,6 +438,9 @@ func TestBackfillAfterAnyHistoryBringsNothingRemovedBack(t *testing.T) {
 		for id, message := range messages {
 			if _, out := optedOut[message.Author]; out {
 				t.Fatalf("message %d is stored although member %d has opted out", id, message.Author)
+			}
+			if _, isBlocked := want.blocked[message.Author]; isBlocked {
+				t.Fatalf("message %d is stored although member %d is blocked", id, message.Author)
 			}
 			if purged, ever := want.purged[message.Author]; ever && !message.CreatedAt.After(purged) {
 				t.Fatalf("message %d from %s is stored although member %d left or opted out at %s",

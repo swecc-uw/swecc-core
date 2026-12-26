@@ -15,7 +15,7 @@
 (* still always wins:                                                      *)
 (* the database remembers removals and turns away a message that arrives   *)
 (* after its own.  The same holds for an admin purge, which skips the      *)
-(* queue.                                                                  *)
+(* queue, and for an officer's block, which lasts until it is lifted.      *)
 (*                                                                         *)
 (* A backfill reads old messages from Discord's history and publishes them *)
 (* again, with the time they were posted.  It can run long after the       *)
@@ -39,6 +39,7 @@ CONSTANTS
     MaxEvents,   \* how many live events the bot publishes in one run
     MaxBackfills,     \* how many messages a backfill reads from history
     MaxPurges,        \* how many times an admin runs purge-author
+    MaxBlocks,        \* how many times an officer blocks or unblocks the member
     KeepOptOutPurges  \* TRUE as the service is built: an opt-out purge is never forgotten
 
 VARIABLES
@@ -50,23 +51,27 @@ VARIABLES
     deleted,    \* database: message ids in knowledge.withheld_message
     purged,     \* database: knowledge.member_purge, nothing posted up to this time may be stored
     kept,       \* database: whether that row is kept for good (member_purge.keep)
+    blocked,    \* database: when the member was blocked (knowledge.blocked_member), 0 if they are not
     chanGone,   \* database: whether knowledge.deleted_channel has the channel
     postedAt,   \* when each message was posted (created_at), 0 if not yet
     count,      \* bot: events published so far, which also serves as the clock
     wantStored, \* what `stored` should be once everything is applied
     wantOut,    \* what `optedOut` should be once everything is applied
-    wantPurged, \* the member's last leave, opt-out or honoured opt-in: nothing posted up to it should be stored
+    wantBlocked, \* whether the member should be blocked once everything is applied
+    wantPurged, \* the member's last leave, opt-out, block, or honoured opt-in or unblock: nothing posted up to it should be stored
     gone,       \* Discord: messages the member deleted, which history no longer returns
     leftAt,     \* Discord: when the member last left; their join date is later than this
     closed,     \* Discord: whether the channel was deleted: nothing more is posted and history is gone
     pending,    \* backfill: messages read from history and not yet published
     backfills,  \* backfill: messages read from history so far
-    purges      \* admin: purge-author runs so far
+    purges,     \* admin: purge-author runs so far
+    blocks      \* officers: blocks and unblocks so far
 
-database == <<stored, optedOut, deleted, purged, kept, chanGone>>
+database == <<stored, optedOut, deleted, purged, kept, blocked, chanGone>>
 discord == <<postedAt, gone, leftAt, closed>>
 backfill == <<pending, backfills>>
-bot == <<count, wantStored, wantOut, wantPurged, discord, backfill, purges>>
+moderation == <<wantBlocked, blocks>>
+bot == <<count, wantStored, wantOut, wantPurged, discord, backfill, purges, moderation>>
 vars == <<queue, inflight, phase, database, bot>>
 
 \* `at` is the time the bot stamps on the event; for a message, when it was
@@ -75,7 +80,7 @@ vars == <<queue, inflight, phase, database, bot>>
 Event(type, id, at, joined) == [type |-> type, id |-> id, at |-> at, joined |-> joined]
 None == Event("none", 0, 0, 0)
 
-EventTypes == {"message", "delete", "opt_out", "opt_in", "leave", "channel_delete"}
+EventTypes == {"message", "delete", "opt_out", "opt_in", "leave", "channel_delete", "block", "unblock"}
 Times == 0..MaxEvents
 
 TypeOK ==
@@ -99,6 +104,9 @@ TypeOK ==
     /\ chanGone \in BOOLEAN
     /\ closed \in BOOLEAN
     /\ purges \in 0..MaxPurges
+    /\ blocked \in Times
+    /\ wantBlocked \in BOOLEAN
+    /\ blocks \in 0..MaxBlocks
 
 Init ==
     /\ queue = <<>>
@@ -121,6 +129,9 @@ Init ==
     /\ chanGone = FALSE
     /\ closed = FALSE
     /\ purges = 0
+    /\ blocked = 0
+    /\ wantBlocked = FALSE
+    /\ blocks = 0
 
 Max(a, b) == IF a > b THEN a ELSE b
 
@@ -139,8 +150,8 @@ PostMessage(m) ==
     /\ ~closed
     /\ Publish("message", m)
     /\ postedAt' = [postedAt EXCEPT ![m] = count + 1]
-    /\ wantStored' = IF wantOut THEN wantStored ELSE wantStored \cup {m}
-    /\ UNCHANGED <<wantOut, wantPurged, gone, leftAt, closed>>
+    /\ wantStored' = IF wantOut \/ wantBlocked THEN wantStored ELSE wantStored \cup {m}
+    /\ UNCHANGED <<wantOut, wantPurged, gone, leftAt, closed, moderation>>
 
 \* A copy a backfill has already read stays in `pending` and is still sent.
 DeleteMessage(m) ==
@@ -148,21 +159,21 @@ DeleteMessage(m) ==
     /\ Publish("delete", m)
     /\ wantStored' = wantStored \ {m}
     /\ gone' = gone \cup {m}
-    /\ UNCHANGED <<postedAt, leftAt, closed, wantOut, wantPurged>>
+    /\ UNCHANGED <<postedAt, leftAt, closed, wantOut, wantPurged, moderation>>
 
 OptOut ==
     /\ Publish("opt_out", 0)
     /\ wantOut' = TRUE
     /\ wantStored' = {}
     /\ wantPurged' = count + 1
-    /\ UNCHANGED discord
+    /\ UNCHANGED <<discord, moderation>>
 
 \* What the member posted before opting out stays out after they opt back in.
 OptIn ==
     /\ Publish("opt_in", 0)
     /\ wantOut' = FALSE
     /\ wantPurged' = IF wantOut THEN count + 1 ELSE wantPurged
-    /\ UNCHANGED <<discord, wantStored>>
+    /\ UNCHANGED <<discord, wantStored, moderation>>
 
 \* The member leaves the server (and may post again after rejoining).
 Leave ==
@@ -170,14 +181,33 @@ Leave ==
     /\ wantStored' = {}
     /\ wantPurged' = count + 1
     /\ leftAt' = count + 1
-    /\ UNCHANGED <<postedAt, gone, wantOut, closed>>
+    /\ UNCHANGED <<postedAt, gone, wantOut, closed, moderation>>
 
 DeleteChannel ==
     /\ ~closed
     /\ Publish("channel_delete", 0)
     /\ closed' = TRUE
     /\ wantStored' = {}
-    /\ UNCHANGED <<postedAt, gone, leftAt, wantOut, wantPurged>>
+    /\ UNCHANGED <<postedAt, gone, leftAt, wantOut, wantPurged, moderation>>
+
+\* An officer blocks the member (slash_commands/moderation.py).
+Block ==
+    /\ blocks < MaxBlocks
+    /\ blocks' = blocks + 1
+    /\ Publish("block", 0)
+    /\ wantBlocked' = TRUE
+    /\ wantStored' = {}
+    /\ wantPurged' = count + 1
+    /\ UNCHANGED <<discord, wantOut>>
+
+\* What the member posted before the block was lifted stays out.
+Unblock ==
+    /\ blocks < MaxBlocks
+    /\ blocks' = blocks + 1
+    /\ Publish("unblock", 0)
+    /\ wantBlocked' = FALSE
+    /\ wantPurged' = IF wantBlocked THEN count + 1 ELSE wantPurged
+    /\ UNCHANGED <<discord, wantStored, wantOut>>
 
 (***************************************************************************)
 (* A backfill, in two steps as in slash_commands/backfill.py: the bot      *)
@@ -193,16 +223,16 @@ ReadHistory(m) ==
     /\ ~closed
     /\ backfills' = backfills + 1
     /\ pending' = pending \cup {[id |-> m, joined |-> leftAt]}
-    /\ UNCHANGED <<queue, inflight, phase, database, count, wantStored, wantOut, wantPurged, discord, purges>>
+    /\ UNCHANGED <<queue, inflight, phase, database, count, wantStored, wantOut, wantPurged, discord, purges, moderation>>
 
 SendBackfilled(p) ==
     /\ p \in pending
     /\ pending' = pending \ {p}
     /\ queue' = Append(queue, Event("message", p.id, postedAt[p.id], p.joined))
-    /\ wantStored' = IF wantOut \/ closed \/ p.id \in gone \/ postedAt[p.id] <= wantPurged
+    /\ wantStored' = IF wantOut \/ wantBlocked \/ closed \/ p.id \in gone \/ postedAt[p.id] <= wantPurged
                       THEN wantStored
                       ELSE wantStored \cup {p.id}
-    /\ UNCHANGED <<inflight, phase, database, count, wantOut, wantPurged, discord, backfills, purges>>
+    /\ UNCHANGED <<inflight, phase, database, count, wantOut, wantPurged, discord, backfills, purges, moderation>>
 
 (***************************************************************************)
 (* An admin runs purge-author (PurgeAuthor in store.go).  It works on the  *)
@@ -217,7 +247,7 @@ AdminPurge ==
     /\ purged' = Max(purged, count)
     /\ wantStored' = {}
     /\ wantPurged' = count
-    /\ UNCHANGED <<queue, inflight, phase, optedOut, deleted, kept, chanGone, count, wantOut, discord, backfill>>
+    /\ UNCHANGED <<queue, inflight, phase, optedOut, deleted, kept, blocked, chanGone, count, wantOut, discord, backfill, moderation>>
 
 (***************************************************************************)
 (* A consumer.  Each action is one database transaction or one AMQP        *)
@@ -245,17 +275,17 @@ Applying(c, type) ==
 InsertUnlessRemoved(c) ==
     /\ Applying(c, "message")
     /\ stored' = IF \/ inflight[c].at <= inflight[c].joined
-                     \/ optedOut \/ chanGone \/ inflight[c].id \in deleted \/ inflight[c].at <= purged
+                     \/ optedOut \/ blocked > 0 \/ chanGone \/ inflight[c].id \in deleted \/ inflight[c].at <= purged
                   THEN stored
                   ELSE stored \cup {inflight[c].id}
-    /\ UNCHANGED <<optedOut, deleted, purged, kept, chanGone>>
+    /\ UNCHANGED <<optedOut, deleted, purged, kept, blocked, chanGone>>
 
 \* Delete: remove the message and remember that it was deleted.
 ApplyDelete(c) ==
     /\ Applying(c, "delete")
     /\ stored' = stored \ {inflight[c].id}
     /\ deleted' = deleted \cup {inflight[c].id}
-    /\ UNCHANGED <<optedOut, purged, kept, chanGone>>
+    /\ UNCHANGED <<optedOut, purged, kept, blocked, chanGone>>
 
 \* OptOut: record it, remove the member's messages, remember the time.
 ApplyOptOut(c) ==
@@ -264,7 +294,7 @@ ApplyOptOut(c) ==
     /\ stored' = {}
     /\ purged' = Max(purged, inflight[c].at)
     /\ kept' = (kept \/ KeepOptOutPurges)
-    /\ UNCHANGED <<deleted, chanGone>>
+    /\ UNCHANGED <<deleted, blocked, chanGone>>
 
 \* OptIn: ignored unless the member is opted out and has not left or opted
 \* out again since it was requested.  Capture resumes from that time, not
@@ -274,14 +304,14 @@ ApplyOptIn(c) ==
     /\ IF optedOut /\ inflight[c].at > purged
        THEN optedOut' = FALSE /\ purged' = inflight[c].at /\ kept' = (kept \/ KeepOptOutPurges)
        ELSE UNCHANGED <<optedOut, purged, kept>>
-    /\ UNCHANGED <<stored, deleted, chanGone>>
+    /\ UNCHANGED <<stored, deleted, blocked, chanGone>>
 
 \* Leave: remove what the member posted until then, remember the time.
 ApplyLeave(c) ==
     /\ Applying(c, "leave")
     /\ stored' = {m \in stored : postedAt[m] > inflight[c].at}
     /\ purged' = Max(purged, inflight[c].at)
-    /\ UNCHANGED <<optedOut, deleted, kept, chanGone>>
+    /\ UNCHANGED <<optedOut, deleted, kept, blocked, chanGone>>
 
 \* DeleteChannel in channels.go: remove the channel's messages and remember
 \* that it is gone.
@@ -289,7 +319,25 @@ ApplyChannelDelete(c) ==
     /\ Applying(c, "channel_delete")
     /\ stored' = {}
     /\ chanGone' = TRUE
-    /\ UNCHANGED <<optedOut, deleted, purged, kept>>
+    /\ UNCHANGED <<optedOut, deleted, purged, kept, blocked>>
+
+\* Block in moderation.go: record it, remove the member's messages, remember
+\* the time for good.
+ApplyBlock(c) ==
+    /\ Applying(c, "block")
+    /\ blocked' = Max(blocked, inflight[c].at)
+    /\ stored' = {}
+    /\ purged' = Max(purged, inflight[c].at)
+    /\ kept' = TRUE
+    /\ UNCHANGED <<optedOut, deleted, chanGone>>
+
+\* Unblock: ignored unless the member was blocked before it was requested.
+ApplyUnblock(c) ==
+    /\ Applying(c, "unblock")
+    /\ IF blocked > 0 /\ inflight[c].at > blocked
+       THEN blocked' = 0 /\ purged' = Max(purged, inflight[c].at) /\ kept' = TRUE
+       ELSE UNCHANGED <<blocked, purged, kept>>
+    /\ UNCHANGED <<stored, optedOut, deleted, chanGone>>
 
 Ack(c) ==
     /\ phase[c] = "applied"
@@ -316,7 +364,7 @@ Forget ==
     /\ deleted /= {} \/ (purged /= 0 /\ ~kept)
     /\ deleted' = {}
     /\ purged' = IF kept THEN purged ELSE 0
-    /\ UNCHANGED <<queue, inflight, phase, stored, optedOut, kept, chanGone, bot>>
+    /\ UNCHANGED <<queue, inflight, phase, stored, optedOut, kept, blocked, chanGone, bot>>
 
 Next ==
     \/ \E m \in MessageIds : PostMessage(m) \/ DeleteMessage(m)
@@ -324,6 +372,8 @@ Next ==
     \/ OptIn
     \/ Leave
     \/ DeleteChannel
+    \/ Block
+    \/ Unblock
     \/ AdminPurge
     \/ \E m \in MessageIds : ReadHistory(m)
     \/ \E p \in pending : SendBackfilled(p)
@@ -331,7 +381,7 @@ Next ==
     \/ \E c \in Consumers :
         \/ Receive(c) \/ InsertUnlessRemoved(c)
         \/ ApplyDelete(c) \/ ApplyOptOut(c) \/ ApplyOptIn(c) \/ ApplyLeave(c)
-        \/ ApplyChannelDelete(c)
+        \/ ApplyChannelDelete(c) \/ ApplyBlock(c) \/ ApplyUnblock(c)
         \/ Ack(c) \/ Fail(c)
 
 Spec == Init /\ [][Next]_vars
@@ -344,11 +394,15 @@ Spec == Init /\ [][Next]_vars
 \* recorded as opted out.
 NothingStoredWhileOptedOut == optedOut => stored = {}
 
+\* The same for a member it has recorded as blocked.
+NothingStoredWhileBlocked == blocked > 0 => stored = {}
+
 Settled == queue = <<>> /\ pending = {} /\ \A c \in Consumers : phase[c] = "idle"
 
 \* Once every published event has been applied and acknowledged, nothing is
 \* stored that publish order would not have stored: no deleted message,
-\* nothing from a deleted channel, and nothing from before the member left, opted out or was purged by an admin.
+\* nothing from a deleted channel, and nothing from before the member left, opted out,
+\* was blocked or was purged by an admin.
 \* Holds for any number of consumers.
 RemovalsAlwaysWin == Settled => stored \subseteq wantStored
 
@@ -357,5 +411,5 @@ RemovalsAlwaysWin == Settled => stored \subseteq wantStored
 \* Holds for one consumer only, and without admin purges: an opt-in still
 \* waiting when an admin purges the member is ignored as out of date, so they
 \* stay opted out.
-MatchesPublishOrder == Settled => (stored = wantStored /\ optedOut = wantOut)
+MatchesPublishOrder == Settled => (stored = wantStored /\ optedOut = wantOut /\ (blocked > 0) = wantBlocked)
 =============================================================================

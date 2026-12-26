@@ -1,13 +1,13 @@
 # swecc-knowledge
 
-Stores messages from chosen Discord channels and answers members' recruiting questions from them. The service consumes the bot's message, edit, delete, channel delete, opt-out, leave and backfill events from RabbitMQ and keeps eligible messages in the `knowledge.message` table. The bot's `/ask` command sends a question to this service, which searches the stored messages and has a model answer from what it found.
+Stores messages from chosen Discord channels and answers members' recruiting questions from them. The service consumes the bot's message, edit, delete, channel delete, opt-out, block, leave and backfill events from RabbitMQ and keeps eligible messages in the `knowledge.message` table. The bot's `/ask` command sends a question to this service, which searches the stored messages and has a model answer from what it found.
 
 A message is stored when all of these hold:
 
 - its channel, or the parent channel of its thread, is listed in `KNOWLEDGE_CHANNEL_IDS`
 - it is not in a private thread
 - its author is not a bot, holds the verified role, and joined at least `KNOWLEDGE_MINIMUM_MEMBERSHIP_DAYS` days before posting
-- its author has not opted out
+- its author has not opted out and is not blocked by an officer
 - it has text
 
 `KNOWLEDGE_CHANNEL_IDS` is empty by default, so nothing is stored until channels are configured.
@@ -28,6 +28,24 @@ The bot allows each member one use of either command per `KNOWLEDGE_COMMAND_COOL
 The requests travel through the same queue as messages, and a removal always wins: a message is never stored after its own delete, after its author's opt-out or leave, after its channel or thread was deleted, after an admin purged its author, or with the text from before an edit, even when events are redelivered or two copies of the service overlap and apply them out of order. For that the service remembers for a week which messages were deleted or edited before they arrived (`knowledge.withheld_message`, IDs only) and up to what time each member's posts were purged (`knowledge.member_purge`). A purge that came from an opt-out is kept for good, a member ID and a time, so that a later backfill cannot bring those messages back after the member opts in again. With two copies it may skip a message it could have stored, never the reverse, so one copy is still the normal deployment. [`spec/`](spec/README.md) has a TLA+ model of the protocol that proves this. The bot confirms that a request was recorded, not that it was applied: while this service is down, requests wait in the queue. A leave that happens while the bot is offline is not seen; remove that member with `purge-author`.
 
 When RabbitMQ is unreachable, the bot keeps deletes and leaves in memory and sends them once it is back; restarting the bot before then loses them. An opt-out or opt-in is not kept: the member is told it was not recorded and can try again. The bot declares this service's queue too, so these events are held even if RabbitMQ restarts or this service has not started yet.
+
+## Moderation
+
+Officers moderate the knowledge base from Discord. Everything below is refused to anyone else, and the panels are visible only to the officer who opened them.
+
+| Where | What an officer can do |
+|---|---|
+| Right-click a member's message, Apps, "Moderate knowledge" | Remove the stored copy of the message, or block its author |
+| The same on an `/ask` answer | See who wrote each message it cites, delete the answer, and remove a cited message or block its author |
+| `/knowledge blocked` | List the blocked members and unblock them |
+
+Blocking a member removes everything stored from them and refuses what they post from then on, in one transaction. The block is recorded in `knowledge.blocked_member` (member ID, when, and which officer) and lasts until an officer lifts it, also if the member leaves and rejoins. An opt-in does not lift it. After an unblock, only what the member posts from then on is stored: as with an opt-out, the time is kept for good in `knowledge.member_purge`, so a later backfill cannot bring the earlier messages back.
+
+Each action is posted in the bot's admin channel with the officer's name and never the message text. A blocked member is not told, keeps their roles and can still use `/ask`.
+
+Removing a message uses the same event as a delete on Discord, so it is remembered for a week. If the message stays up on Discord, a backfill more than a week later stores it again unless its author is blocked. Answers that were already posted are not changed when a source is removed; delete them from the panel.
+
+Removals and blocks travel through the queue, so they are applied even if this service is down when an officer clicks. The panels read from `GET /moderation?message_id=ID&author_id=ID` and `GET /moderation/blocked` on port 8012, which hold IDs, counts and times only and need the [key](#access).
 
 ## Deleted channels and threads
 
@@ -75,7 +93,7 @@ What an admin removed with `delete` or `purge-author` is remembered for a week o
 `/ask question:<text>` in the bot calls `POST /ask` here. What happens to a question:
 
 1. The limits below are checked and the question is counted.
-2. Stored messages are searched by word stem, with the question's words OR-ed. Each match brings the message it replies to and the conversation around it (same channel, up to 15 minutes before and an hour after), because a chat answer such as "9 days for me" rarely repeats the question's words. At most 16 messages go to the model.
+2. Stored messages are searched by word stem, with the question's words OR-ed. Each match brings the message it replies to and the conversation around it (same channel, up to 15 minutes before and an hour after), because a chat answer such as "9 days for me" rarely repeats the question's words. At most 16 messages go to the model. One member can supply at most 2 of the 6 best matches and 4 of the 16 messages, so nobody's messages crowd out everyone else's.
 3. The prompt numbers the messages and replaces each author with a letter. It is sent to the ai service (`POST /knowledge/answer`), which holds the model key. The model is `meta/muse-ember-1.1`, which passed every attempt of the evals; `KNOWLEDGE_MODEL` on the ai service overrides it.
 4. The sources are read again once the model has replied. If one was deleted, edited or purged in the meantime, or its author opted out, the reply is dropped and the question is asked once more of what is stored now. If they change again, the member is told to try again.
 5. The reply is dropped if it cites a number it was not given or cites nothing. Otherwise it goes back to the bot with the messages it cites.
@@ -117,6 +135,7 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 | `settings.go` | Environment variables |
 | `events.go` | The event types and strict parsing of what the bot sends |
 | `policy.go` | The rules above |
+| `moderation.go` | Blocking and unblocking a member, and what the bot's moderation panels read |
 | `channels.go` | What happens when a channel or thread is deleted |
 | `capture.go` | What each event does and the outcome that is logged |
 | `backfill.go` | `GET /backfill/progress`, which the bot reads before a backfill |

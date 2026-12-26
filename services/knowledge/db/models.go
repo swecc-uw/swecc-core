@@ -21,6 +21,12 @@ type KnowledgeBackfillProgress struct {
 	UpdatedAt       time.Time
 }
 
+type KnowledgeBlockedMember struct {
+	AuthorID  AuthorID
+	BlockedAt time.Time
+	BlockedBy AuthorID
+}
+
 type KnowledgeDeletedChannel struct {
 	ChannelID ChannelID
 	DeletedAt time.Time

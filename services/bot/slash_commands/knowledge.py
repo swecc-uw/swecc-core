@@ -9,7 +9,7 @@ import mq.producers
 from discord import app_commands
 from mq.events import DiscordEventType, KnowledgePreferenceEvent
 
-from . import backfill
+from . import backfill, moderation
 
 NOT_IN_SERVER = "Run this command in the SWECC server."
 NOT_VERIFIED = (
@@ -138,4 +138,5 @@ def setup(client, context):
         name="opt-in", description="Let your messages be stored for the knowledge base again"
     )(opt_in)
     backfill.register(group, client, context)
+    moderation.register(group, client, context)
     client.tree.add_command(group)

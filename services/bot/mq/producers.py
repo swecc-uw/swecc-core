@@ -9,7 +9,9 @@ from mq.events import (
     ChannelDeleteEvent,
     ChannelSnapshot,
     CohortStatsUpdate,
+    KnowledgeBlockEvent,
     KnowledgePreferenceEvent,
+    KnowledgeUnblockEvent,
     MemberLeaveEvent,
     MessageDeleteEvent,
     MessageEditEvent,
@@ -63,6 +65,20 @@ async def publish_knowledge_opt_out_event(event: KnowledgePreferenceEvent):
 @mq.producer(routing_key="discord.knowledge.opt_in", confirm=True, queue=KNOWLEDGE_QUEUE)
 async def publish_knowledge_opt_in_event(event: KnowledgePreferenceEvent):
     logging.info(f"publishing knowledge opt-in for member {event.discord_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.knowledge.block", confirm=True, queue=KNOWLEDGE_QUEUE)
+async def publish_knowledge_block_event(event: KnowledgeBlockEvent):
+    logging.info(f"publishing knowledge block of member {event.discord_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.knowledge.unblock", confirm=True, queue=KNOWLEDGE_QUEUE)
+async def publish_knowledge_unblock_event(event: KnowledgeUnblockEvent):
+    logging.info(f"publishing knowledge unblock of member {event.discord_id}")
 
     return json.dumps(event.__dict__)
 

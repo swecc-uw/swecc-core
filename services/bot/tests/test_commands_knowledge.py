@@ -67,6 +67,7 @@ def test_setup_registers_opt_out_and_opt_in_under_one_group(client):
         "backfill",
         "backfill-status",
         "backfill-stop",
+        "blocked",
         "opt-in",
         "opt-out",
     ]

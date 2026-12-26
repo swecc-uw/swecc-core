@@ -9,9 +9,10 @@ three properties:
 
 - **NothingStoredWhileOptedOut**: at no moment does the database hold a
   message of a member it has recorded as opted out.
+  **NothingStoredWhileBlocked** is the same for a member an officer blocked.
 - **RemovalsAlwaysWin**: once every event is applied and acknowledged,
   nothing is stored that should not be: no deleted message,
-  nothing from a deleted channel or thread, and nothing a member posted before leaving, opting out or being purged by an admin.
+  nothing from a deleted channel or thread, and nothing a member posted before leaving, opting out, being blocked or being purged by an admin.
   Holds for any number of consumers.
 - **MatchesPublishOrder**: once every event is applied and acknowledged, the
   database is exactly what applying the events once each, in the order the
@@ -29,6 +30,8 @@ pull request.
 | `OneConsumer.cfg`: one consumer, two messages, five events | All three properties hold in all 125,795 reachable states. |
 | `TwoConsumers.cfg`: two consumers, two messages, five events | The first two properties hold in all 1,890,743 reachable states. |
 | `AdminPurge.cfg`: two consumers, two messages, four events, one admin purge | The first two properties hold in all 902,361 reachable states. |
+| `Block.cfg`: one consumer, two messages, four events, up to three blocks or unblocks, one message read from history | All properties hold in all 303,933 reachable states. |
+| `BlockTwoConsumers.cfg`: the same with two consumers | All but `MatchesPublishOrder` hold in all 3,489,021 reachable states. |
 | `TwoConsumersInOrder.cfg`: two consumers, two messages, three events | `MatchesPublishOrder` fails. |
 | `Backfill.cfg`: one consumer, two messages, five events, two messages read from history | All three properties hold in all 4,740,181 reachable states. |
 | `BackfillTwoConsumers.cfg`: two consumers, two messages, four events, two messages read from history | The first two properties hold in all 4,729,074 reachable states. |
@@ -93,6 +96,17 @@ histories.
 The model does not cover the backfill's checkpoints or where a run resumes:
 a mistake there can skip a message or send it twice, but cannot store one
 that should not be stored. The bot's tests cover them.
+
+## Blocks
+
+An officer's block works like an opt-out that only an officer can lift: it
+removes the member's messages, refuses new ones, and keeps the time of the
+block and of its lifting for good, so a backfill brings nothing back. An
+unblock from before the latest block is ignored. With two consumers a block
+can be applied after the unblock that followed it, and the member then stays
+blocked until an officer unblocks them again, which errs towards storing less.
+
+## Admin purges
 
 `purge-author` does not travel through the queue: it changes the database
 while events published before it may still be waiting. It takes the same lock

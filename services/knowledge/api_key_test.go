@@ -27,6 +27,8 @@ func respond(server *http.Server, method, target, authorization string) *httptes
 var keyedRoutes = []struct{ method, target string }{
 	{http.MethodPost, "/ask"},
 	{http.MethodGet, "/backfill/progress?channel_id=88421"},
+	{http.MethodGet, "/moderation?author_id=4410"},
+	{http.MethodGet, "/moderation/blocked"},
 	{http.MethodGet, "/a-route-added-later"},
 }
 

@@ -66,10 +66,11 @@ const (
 	PostedBeforeAuthorWasPurged
 	MessageWithheld
 	ChannelIsDeleted
+	AuthorIsBlocked
 )
 
-// InsertUnlessRemoved stores the message unless its author has opted out,
-// left, opted out or was purged by an admin after posting it, the message was
+// InsertUnlessRemoved stores the message unless its author is blocked, has
+// opted out, left, opted out or was purged by an admin after posting it, the message was
 // deleted or edited before it arrived, or its channel or thread was deleted.
 // The locks keep such a removal from landing between the check and the insert,
 // which would leave the message behind.
@@ -99,6 +100,9 @@ func (s MessageStore) InsertUnlessRemoved(ctx context.Context, e MessageCreated)
 			return err
 		case removals.OptedOut:
 			result = AuthorHasOptedOut
+			return nil
+		case removals.Blocked:
+			result = AuthorIsBlocked
 			return nil
 		case removals.Purged:
 			result = PostedBeforeAuthorWasPurged

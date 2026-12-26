@@ -22,19 +22,23 @@ type Source struct {
 
 // SearchLimits bound how much of the store one question may pull in.
 type SearchLimits struct {
-	Matches    int32         // best-matching messages
-	Nearby     int32         // messages of surrounding conversation per match
-	Before     time.Duration // how far back the surrounding conversation reaches
-	After      time.Duration // and how far forward
-	MaxSources int           // total handed to the model
+	Matches          int32         // best-matching messages
+	MatchesPerAuthor int32         // of those, how many may be by one member
+	Nearby           int32         // messages of surrounding conversation per match
+	Before           time.Duration // how far back the surrounding conversation reaches
+	After            time.Duration // and how far forward
+	MaxSources       int           // total handed to the model
+	MaxPerAuthor     int           // of those, how many may be by one member
 }
 
 var defaultSearchLimits = SearchLimits{
-	Matches:    6,
-	Nearby:     6,
-	Before:     15 * time.Minute,
-	After:      time.Hour,
-	MaxSources: 16,
+	Matches:          6,
+	MatchesPerAuthor: 2,
+	Nearby:           6,
+	Before:           15 * time.Minute,
+	After:            time.Hour,
+	MaxSources:       16,
+	MaxPerAuthor:     4,
 }
 
 // SearchScope says which channels one question may read. A message counts when
@@ -57,10 +61,13 @@ func channelInts(channels []db.ChannelID) []int64 {
 // answer ("9 days for me") often shares no word with the question, so the
 // surrounding messages matter as much as the match. Only the channels in
 // scope and their threads are read, and nothing by a member who opted out.
+// The limits per author keep one member's messages from being most of what the
+// model sees.
 func (s MessageStore) FindSources(ctx context.Context, question string, scope SearchScope, limits SearchLimits) ([]Source, error) {
 	readable, watched := channelInts(scope.Readable), channelInts(scope.Watched)
 	matches, err := s.queries.SearchMessages(ctx, db.SearchMessagesParams{
-		Question: question, ChannelIds: readable, WatchedIds: watched, RowLimit: limits.Matches,
+		Question: question, ChannelIds: readable, WatchedIds: watched,
+		PerAuthor: limits.MatchesPerAuthor, RowLimit: limits.Matches,
 	})
 	if err != nil || len(matches) == 0 {
 		return nil, err
@@ -68,9 +75,11 @@ func (s MessageStore) FindSources(ctx context.Context, question string, scope Se
 
 	var sources []Source
 	seen := map[db.MessageID]bool{}
+	byAuthor := map[db.AuthorID]int{}
 	add := func(source Source) {
-		if !seen[source.MessageID] && len(sources) < limits.MaxSources {
+		if !seen[source.MessageID] && len(sources) < limits.MaxSources && byAuthor[source.AuthorID] < limits.MaxPerAuthor {
 			seen[source.MessageID] = true
+			byAuthor[source.AuthorID]++
 			sources = append(sources, source)
 		}
 	}
@@ -96,6 +105,7 @@ func (s MessageStore) FindSources(ctx context.Context, question string, scope Se
 			Earliest:  match.CreatedAt.Add(-limits.Before),
 			Latest:    match.CreatedAt.Add(limits.After),
 			Around:    match.CreatedAt,
+			PerAuthor: int32(limits.MaxPerAuthor),
 			RowLimit:  limits.Nearby + 1, // the match itself is its own nearest message
 		})
 		if err != nil {

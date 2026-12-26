@@ -170,6 +170,17 @@ func ParseEvent(body []byte) (Event, error) {
 			AuthorID:    required[db.AuthorID](p, "discord_id"),
 			RequestedAt: required[time.Time](p, "requested_at"),
 		}
+	case "knowledge_block":
+		event = MemberBlocked{
+			AuthorID:    required[db.AuthorID](p, "discord_id"),
+			BlockedBy:   required[db.AuthorID](p, "officer_id"),
+			RequestedAt: required[time.Time](p, "requested_at"),
+		}
+	case "knowledge_unblock":
+		event = MemberUnblocked{
+			AuthorID:    required[db.AuthorID](p, "discord_id"),
+			RequestedAt: required[time.Time](p, "requested_at"),
+		}
 	case "member_leave":
 		event = MemberLeft{
 			AuthorID: required[db.AuthorID](p, "discord_id"),

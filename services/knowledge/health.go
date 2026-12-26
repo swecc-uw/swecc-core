@@ -15,7 +15,7 @@ type Health struct {
 	WatchedChannels   int  `json:"watched_channels"`
 }
 
-// httpServer answers /health, and /ask and /backfill/progress for the bot.
+// httpServer answers /health, and /ask, /backfill/progress and /moderation for the bot.
 //
 // /health answers 503 until the consumer has reached its queue once, so a
 // release with a wrong RabbitMQ setting is not taken for a working one. Losing
@@ -26,6 +26,8 @@ func httpServer(consumer *Consumer, policy CapturePolicy, store MessageStore, as
 	keyed := http.NewServeMux()
 	keyed.HandleFunc("POST /ask", askHandler(ask))
 	keyed.Handle("GET /backfill/progress", backfillProgressHandler(policy, store))
+	keyed.Handle("GET /moderation", moderationHandler(store))
+	keyed.Handle("GET /moderation/blocked", blockedHandler(store))
 
 	mux := http.NewServeMux()
 	mux.Handle("/", requireKey(apiKey, keyed))
