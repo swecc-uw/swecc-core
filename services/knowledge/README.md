@@ -135,6 +135,6 @@ The service reads its environment from the `knowledge_env` Swarm config, which i
 
 Updates stop the old container before starting the new one. Two containers reading the queue at once could store a message after its author's opt-out; with one, events wait in the queue for the few seconds the service is down.
 
-The image's health check runs `/knowledge health`, which calls `/health`, so a release that cannot start is rolled back to the previous image and settings, and the deploy fails. On a first deploy there is nothing to roll back to, so the service keeps restarting. Either way, fix the cause and deploy again; the service does not have to be removed first.
+The image's health check runs `/knowledge health`, which calls `/health` and fails until the service has reached RabbitMQ once. The service tries every second, and the container is given about 100 seconds before it counts as failed. So a release that cannot start, or cannot log in to RabbitMQ, is rolled back to the previous image and settings, and the deploy fails. On a first deploy there is nothing to roll back to, so the service keeps restarting. Either way, fix the cause and deploy again; the service does not have to be removed first. Losing RabbitMQ after that first connection does not fail the check. A container that starts while RabbitMQ is down is restarted until RabbitMQ is back.
 
 The container is limited to 64 MB of memory (`get_resource_limits` in `s/lib.sh`). It uses about 2 MB idle and under 10 MB while working through a burst of 20,000 events.
