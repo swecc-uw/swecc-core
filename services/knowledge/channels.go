@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/swecc-uw/swecc-core/services/knowledge/db"
 )
 
@@ -24,11 +22,14 @@ const (
 )
 
 // DeleteChannel removes every message in the channel and in threads under it,
-// and refuses any that arrive later.
+// and refuses any that arrive later. The channel lock keeps one that is being
+// stored meanwhile from being left behind.
 func (s MessageStore) DeleteChannel(ctx context.Context, channel db.ChannelID) (int64, error) {
 	var removed int64
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		queries := s.queries.WithTx(tx)
+	err := s.atomically(ctx, func(queries *db.Queries) error {
+		if err := queries.LockChannel(ctx, int64(channel)); err != nil {
+			return err
+		}
 		if err := queries.RememberDeletedChannel(ctx, channel); err != nil {
 			return err
 		}
@@ -39,10 +40,12 @@ func (s MessageStore) DeleteChannel(ctx context.Context, channel db.ChannelID) (
 	return removed, err
 }
 
-func (s MessageStore) InDeletedChannel(ctx context.Context, e MessageCreated) (bool, error) {
+// channelsHolding lists the channels whose deletion removes the message: the
+// one it was posted in and, for a message in a thread, the thread's parent.
+func channelsHolding(e MessageCreated) []int64 {
 	channels := []int64{int64(e.ChannelID)}
 	if e.ParentChannelID != nil {
 		channels = append(channels, int64(*e.ParentChannelID))
 	}
-	return s.queries.IsAnyChannelDeleted(ctx, channels)
+	return channels
 }

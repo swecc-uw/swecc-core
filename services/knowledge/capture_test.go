@@ -86,7 +86,10 @@ func stockedCapture(t *testing.T) CaptureService {
 	return capture
 }
 
-func later(e *MessageCreated) { e.MessageID = laterMessage }
+// later is a second message from the same author, posted two days on.
+func later(e *MessageCreated) {
+	e.MessageID, e.CreatedAt = laterMessage, hoursAfterPosting(48)
+}
 
 func TestOptOutRemovesOnlyThatMembersMessages(t *testing.T) {
 	capture := stockedCapture(t)
@@ -148,10 +151,82 @@ func TestOptInFromAMemberWhoNeverOptedOutChangesNothing(t *testing.T) {
 
 func TestLeavingTheServerRemovesMessagesWithoutOptingOut(t *testing.T) {
 	capture := stockedCapture(t)
-	expect[Outcome](t, "outcome", handle(t, capture, MemberLeft{author}), Purged{PurgedLeftServer, 1})
+	expect[Outcome](t, "outcome", handle(t, capture, MemberLeft{author, hoursAfterPosting(1)}), Purged{PurgedLeftServer, 1})
 	expect(t, "their message", stored(t, capture.Store, messageID), nil)
 	expect(t, "other message kept", stored(t, capture.Store, otherMessage) != nil, true)
 
 	optedOut, err := capture.Store.IsOptedOut(t.Context(), author)
 	expect(t, "opted out", optedOut || err != nil, false)
+}
+
+// The next three cover events that reach the service out of order, which a
+// second consumer or a redelivery can cause. A removal must still win.
+
+func TestAMessageThatArrivesAfterItsOwnDeleteIsNotStored(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, deleted())
+	expect[Outcome](t, "outcome", handle(t, capture, created()), Skipped{RemovedBeforeArrival})
+	expect(t, "stored", stored(t, capture.Store, messageID), nil)
+}
+
+func TestAMessageThatArrivesAfterItsOwnEditIsNotStored(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, edited("9 days", 5))
+	expect[Outcome](t, "outcome", handle(t, capture, created()), Skipped{RemovedBeforeArrival})
+	expect(t, "stored", stored(t, capture.Store, messageID), nil)
+}
+
+func TestAMessageThatArrivesAfterItsAuthorLeftIsNotStored(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, MemberLeft{author, hoursAfterPosting(1)})
+	expect[Outcome](t, "posted before leaving", handle(t, capture, created()), Skipped{PostedBeforePurge})
+
+	afterRejoining := func(e *MessageCreated) { e.CreatedAt = hoursAfterPosting(2) }
+	expect[Outcome](t, "posted after rejoining", handle(t, capture, created(afterRejoining)), Stored)
+}
+
+func TestAMessageThatArrivesAfterAnAdminPurgeIsNotStored(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, created())
+	if _, err := capture.Store.PurgeAuthor(t.Context(), author, hoursAfterPosting(1)); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func(e *MessageCreated) { e.MessageID = 2 }
+	expect[Outcome](t, "waiting in the queue", handle(t, capture, created(waiting)), Skipped{PostedBeforePurge})
+	expect[Outcome](t, "redelivered", handle(t, capture, created()), Skipped{PostedBeforePurge})
+
+	postedLater := func(e *MessageCreated) { e.MessageID, e.CreatedAt = 3, hoursAfterPosting(2) }
+	expect[Outcome](t, "posted after the purge", handle(t, capture, created(postedLater)), Stored)
+	byOther := func(e *MessageCreated) { e.MessageID, e.AuthorID = 4, otherAuthor }
+	expect[Outcome](t, "another author", handle(t, capture, created(byOther)), Stored)
+}
+
+func TestAMessageFromBeforeAnOptOutIsNotStoredAfterTheOptIn(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, MemberOptedOut{author, hoursAfterPosting(1)})
+	handle(t, capture, MemberOptedIn{author, hoursAfterPosting(26)})
+	expect[Outcome](t, "outcome", handle(t, capture, created()), Skipped{PostedBeforePurge})
+}
+
+func TestRemovalsAreForgottenAfterAWeek(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, deleted())
+	handle(t, capture, MemberLeft{otherAuthor, hoursAfterPosting(1)})
+	_, err := testPool.Exec(t.Context(), `
+		UPDATE knowledge.withheld_message SET recorded_at = now() - interval '8 days';
+		UPDATE knowledge.member_purge SET recorded_at = now() - interval '8 days'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle(t, capture, MessageDeleted{MessageID: 77, ChannelID: watchedChannel})
+	handle(t, capture, MemberLeft{4499, hoursAfterPosting(1)})
+
+	var deletes, purges int
+	row := testPool.QueryRow(t.Context(), `
+		SELECT (SELECT count(*) FROM knowledge.withheld_message), (SELECT count(*) FROM knowledge.member_purge)`)
+	if err := row.Scan(&deletes, &purges); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "deletes remembered", deletes, 1)
+	expect(t, "purges remembered", purges, 1)
 }

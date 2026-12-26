@@ -16,6 +16,8 @@ class DiscordEventType(str, Enum):
     KNOWLEDGE_OPT_OUT = "knowledge_opt_out"
     KNOWLEDGE_OPT_IN = "knowledge_opt_in"
     MEMBER_LEAVE = "member_leave"
+    MESSAGE_BACKFILL = "message_backfill"
+    KNOWLEDGE_BACKFILL_CHECKPOINT = "knowledge_backfill_checkpoint"
 
 
 @dataclass
@@ -68,7 +70,19 @@ class KnowledgePreferenceEvent:
 @dataclass
 class MemberLeaveEvent:
     discord_id: int
+    left_at: str
     event_type: DiscordEventType = DiscordEventType.MEMBER_LEAVE
+
+
+@dataclass
+class BackfillCheckpointEvent:
+    """Every message of the channel above start_message_id and up to last_message_id was sent."""
+
+    channel_id: int
+    parent_channel_id: Optional[int]
+    start_message_id: int
+    last_message_id: int
+    event_type: DiscordEventType = DiscordEventType.KNOWLEDGE_BACKFILL_CHECKPOINT
 
 
 @dataclass

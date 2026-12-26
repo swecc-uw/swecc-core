@@ -336,6 +336,12 @@ jobs:
           go-version-file: services/knowledge/go.mod
           cache-dependency-path: services/knowledge/go.sum
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Test the eval harness
+        run: make test-evals
+
       - name: Set up sqlc
         uses: sqlc-dev/setup-sqlc@v4
         with:
@@ -349,6 +355,15 @@ jobs:
 
       - name: Run tests
         run: go test -race -v ./...
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Model-check the capture protocol
+        run: make verify-spec
 
   build:
     name: Build Docker Images

@@ -14,7 +14,11 @@ import (
 
 const (
 	exchange = "swecc-bot-exchange"
-	queue    = "knowledge.discord-message"
+	// Backfilled history has its own exchange: the bot logs every body that
+	// passes through swecc-bot-exchange.
+	backfillExchange = "swecc-knowledge-exchange"
+	backfillKey      = "knowledge.backfill"
+	queue            = "knowledge.discord-message"
 )
 
 // dataException is the class of SQLSTATE codes for values Postgres cannot take.
@@ -106,6 +110,13 @@ func (c *Consumer) session(ctx context.Context) error {
 		if err := channel.QueueBind(queue, key, exchange, false, nil); err != nil {
 			return err
 		}
+	}
+	// Same queue, so backfilled messages and live events are still applied one at a time.
+	if err := channel.ExchangeDeclare(backfillExchange, "topic", false, false, false, false, nil); err != nil {
+		return err
+	}
+	if err := channel.QueueBind(queue, backfillKey, backfillExchange, false, nil); err != nil {
+		return err
 	}
 	deliveries, err := channel.Consume(queue, "", false, false, false, false, nil)
 	if err != nil {

@@ -22,6 +22,8 @@ const (
 	OptInApplied  Applied = "opted_in"
 	OptInIgnored  Applied = "opt_in_ignored"
 	OptInTooSoon  Applied = "opt_in_too_soon"
+	Checkpointed  Applied = "checkpointed"
+	OptInOutdated Applied = "opt_in_outdated"
 )
 
 func (a Applied) String() string { return string(a) }
@@ -73,8 +75,13 @@ func (c CaptureService) Handle(ctx context.Context, event Event) (Outcome, error
 		result, err := c.Store.OptIn(ctx, e.AuthorID, e.RequestedAt, c.Policy.OptInWait)
 		return optInOutcomes[result], err
 	case MemberLeft:
-		removed, err := c.Store.DeleteByAuthor(ctx, e.AuthorID)
+		removed, err := c.Store.Leave(ctx, e.AuthorID, e.LeftAt)
 		return Purged{PurgedLeftServer, removed}, err
+	case BackfillCheckpoint:
+		if !c.Policy.Watches(e.ChannelID, e.ParentChannelID) {
+			return Skipped{ChannelNotWatched}, nil
+		}
+		return Checkpointed, c.Store.SaveBackfillProgress(ctx, e)
 	}
 	return nil, fmt.Errorf("no handler for %T", event)
 }
@@ -83,29 +90,24 @@ var optInOutcomes = map[OptInResult]Applied{
 	OptedIn:     OptInApplied,
 	NotOptedOut: OptInIgnored,
 	TooSoon:     OptInTooSoon,
+	Outdated:    OptInOutdated,
 }
 
 func (c CaptureService) create(ctx context.Context, event MessageCreated) (Outcome, error) {
 	if verdict := c.Policy.Judge(event); verdict != Eligible {
 		return Skipped{verdict}, nil
 	}
-	optedOut, err := c.Store.IsOptedOut(ctx, event.AuthorID)
-	if err != nil {
-		return nil, err
-	}
-	if optedOut {
-		return Skipped{AuthorOptedOut}, nil
-	}
-	stored, err := c.Store.Insert(ctx, event)
-	if err != nil || stored {
-		return Stored, err
-	}
-	// Nothing was inserted: already stored, or its channel is gone.
-	inDeleted, err := c.Store.InDeletedChannel(ctx, event)
-	if inDeleted {
-		return Skipped{InDeletedChannel}, err
-	}
-	return AlreadyStored, err
+	result, err := c.Store.InsertUnlessRemoved(ctx, event)
+	return insertOutcomes[result], err
+}
+
+var insertOutcomes = map[InsertResult]Outcome{
+	Inserted:                    Stored,
+	AlreadyPresent:              AlreadyStored,
+	AuthorHasOptedOut:           Skipped{AuthorOptedOut},
+	PostedBeforeAuthorWasPurged: Skipped{PostedBeforePurge},
+	MessageWithheld:             Skipped{RemovedBeforeArrival},
+	ChannelIsDeleted:            Skipped{InDeletedChannel},
 }
 
 func either(condition bool, yes, no Applied) Applied {

@@ -1,0 +1,26 @@
+# The eval harness is the only Python in this service. It has its own
+# environment so the Go service needs nothing from it; run it from
+# services/knowledge with `make evals` or `uv run --project evals ...`.
+[project]
+name = "swecc-knowledge-evals"
+version = "0.1.0"
+description = "Compares models on answering questions from stored conversations"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28",
+    "pydantic>=2.10",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"

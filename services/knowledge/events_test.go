@@ -16,7 +16,15 @@ const (
 	botDelete = `{"message_id": 1295550012345, "channel_id": 88421, "event_type": "message_delete"}`
 	botOptOut = `{"discord_id": 4410, "requested_at": "2026-10-14T22:07:44+00:00", "event_type": "knowledge_opt_out"}`
 	botOptIn  = `{"discord_id": 4410, "requested_at": "2026-10-14T22:07:44+00:00", "event_type": "knowledge_opt_in"}`
-	botLeave  = `{"discord_id": 4410, "event_type": "member_leave"}`
+	botLeave  = `{"discord_id": 4410, "left_at": "2026-10-14T22:07:44+00:00", "event_type": "member_leave"}`
+	// What the bot's backfill sends: a message read from history, then the page's checkpoint.
+	botBackfillMessage = `{"discord_id": 4410, "channel_id": 88421, "content": "got my invite 9 days after",
+		"event_type": "message_backfill", "message_id": 1295550012345, "created_at": "2026-10-14T21:07:44+00:00",
+		"parent_channel_id": null, "in_private_thread": false, "reply_to_id": null,
+		"author_is_bot": false, "author_verified": true,
+		"author_joined_at": "2025-09-01T00:00:00+00:00"}`
+	botCheckpoint = `{"channel_id": 88421, "parent_channel_id": null, "start_message_id": 0,
+		"last_message_id": 1295550012345, "event_type": "knowledge_backfill_checkpoint"}`
 )
 
 func TestBotPayloadsBecomeEvents(t *testing.T) {
@@ -27,6 +35,9 @@ func TestBotPayloadsBecomeEvents(t *testing.T) {
 		botOptOut:  MemberOptedOut{},
 		botOptIn:   MemberOptedIn{},
 		botLeave:   MemberLeft{},
+
+		botBackfillMessage: MessageCreated{Backfilled: true},
+		botCheckpoint:      BackfillCheckpoint{},
 	}
 	for body, want := range payloads {
 		event, err := ParseEvent([]byte(body))
@@ -59,6 +70,8 @@ func TestPayloadsTheServiceCannotTrustAreRejected(t *testing.T) {
 		"timestamp without a zone":                        strings.Replace(botMessage, "21:07:44+00:00", "21:07:44", 1),
 		"opt-out that names no member":                    `{"event_type": "knowledge_opt_out"}`,
 		"not an object":                                   `[1, 2]`,
+		"checkpoint that covers nothing":                  strings.Replace(botCheckpoint, `"start_message_id": 0`, `"start_message_id": 1295550012345`, 1),
+		"checkpoint without a range":                      `{"channel_id": 88421, "parent_channel_id": null, "event_type": "knowledge_backfill_checkpoint"}`,
 	}
 	for name, body := range payloads {
 		if event, err := ParseEvent([]byte(body)); err == nil {

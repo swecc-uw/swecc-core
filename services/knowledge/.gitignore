@@ -1,1 +1,7 @@
+/evals/results/
+/evals/.venv/
+__pycache__/
+.pytest_cache/
 /knowledge
+/spec/.tools/
+/testdata/rapid/
