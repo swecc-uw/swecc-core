@@ -23,6 +23,7 @@ class BotContext:
         )
         self.knowledge_opt_in_wait_hours = int(os.getenv("KNOWLEDGE_OPT_IN_WAIT_HOURS", "24"))
         self.knowledge_api_url = os.getenv("KNOWLEDGE_API_URL", "http://knowledge:8012").rstrip("/")
+        self.knowledge_api_key = os.getenv("KNOWLEDGE_API_KEY", "").strip()
 
         self.prefix = os.getenv("PREFIX_COMMAND")
         self.badwords = [

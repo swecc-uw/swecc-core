@@ -59,9 +59,14 @@ type Consumer struct {
 	Handler    EventHandler
 	RetryDelay time.Duration
 	connected  atomic.Bool
+	started    atomic.Bool
 }
 
 func (c *Consumer) Connected() bool { return c.connected.Load() }
+
+// Started reports whether the consumer has reached its queue at least once. It
+// stays true when RabbitMQ is lost later.
+func (c *Consumer) Started() bool { return c.started.Load() }
 
 // Run consumes until ctx ends. amqp091-go does not reconnect by itself, so
 // each lost connection starts a new session after RetryDelay.
@@ -118,6 +123,7 @@ func (c *Consumer) session(ctx context.Context) error {
 		return err
 	}
 	c.connected.Store(true)
+	c.started.Store(true)
 	slog.Info("consuming", "routing_keys", strings.Join(routingKeys, ", "), "exchange", exchange)
 	closed := channel.NotifyClose(make(chan *amqp.Error, 1))
 	for {

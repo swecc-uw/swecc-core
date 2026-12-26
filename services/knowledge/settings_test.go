@@ -51,3 +51,14 @@ func TestPasswordsWithSpecialCharactersSurviveTheURLs(t *testing.T) {
 	expect(t, "database url", settings.DatabaseURL, "postgres://swecc:p%40ss%2Fw%3Ard%3F@localhost:5432/swecc_test")
 	expect(t, "amqp url", settings.AMQPURL, "amqp://guest:p%40ss%2Fw%3Ard%3F@localhost:5672/%2F")
 }
+
+func TestAPIKeyIsReadWithoutTheNewlineOfAPastedSecret(t *testing.T) {
+	for value, want := range map[string]string{"": "", " \n": "", "abc\n": "abc"} {
+		t.Setenv("KNOWLEDGE_API_KEY", value)
+		settings, err := LoadSettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		expect(t, "key", settings.APIKey, want)
+	}
+}

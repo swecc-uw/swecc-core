@@ -455,10 +455,15 @@ func TestAskOverHTTP(t *testing.T) {
 	model := &fakeModel{reply: "A member reported 9 days [2]."}
 	service := testAsk(t, model)
 	acmeThread(t, service.Store)
-	server := httptest.NewServer(httpServer(&Consumer{}, testSettings.Policy, service.Store, service).Handler)
+	server := httptest.NewServer(httpServer(&Consumer{}, testSettings.Policy, service.Store, service, testKey).Handler)
 	defer server.Close()
 	post := func(body string) (int, string) {
-		response, err := http.Post(server.URL+"/ask", "application/json", strings.NewReader(body))
+		request, err := http.NewRequest(http.MethodPost, server.URL+"/ask", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+testKey)
+		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
 		}
