@@ -19,7 +19,7 @@ import (
 
 const usage = `usage: knowledge [command]
 
-  serve            apply migrations, then consume events and answer /health and /backfill/progress (default)
+  serve            apply migrations, then consume events and answer /health, /ask and /backfill/progress (default)
   migrate          apply migrations and exit
   admin <command>  inspect or remove stored messages; "knowledge admin" lists the commands
   health           exit 0 when the running service is healthy`
@@ -72,6 +72,10 @@ func run(ctx context.Context, arguments []string) error {
 	return serve(ctx, settings, pool)
 }
 
+// askTimeout must stay below REQUEST_TIMEOUT_SECONDS (75) in the bot's
+// slash_commands/ask.py, so that the bot is still waiting when a question fails.
+const askTimeout = 70 * time.Second
+
 func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 	if settings.APIKey == "" {
 		slog.Warn("KNOWLEDGE_API_KEY is not set: messages are captured, but every route except /health is refused")
@@ -88,7 +92,17 @@ func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 		close(consuming)
 	}()
 
-	server := healthServer(consumer, settings.Policy, store, settings.APIKey)
+	ask := AskService{
+		Policy:           settings.Policy,
+		Store:            store,
+		Answerer:         AIAnswerer{URL: settings.AIURL, Client: &http.Client{Timeout: 60 * time.Second}},
+		Limits:           settings.AskLimits,
+		Search:           defaultSearchLimits,
+		MaxQuestionRunes: settings.MaxQuestionRunes,
+		Timeout:          askTimeout,
+		Now:              time.Now,
+	}
+	server := httpServer(consumer, settings.Policy, store, ask, settings.APIKey)
 	go func() {
 		<-ctx.Done()
 		_ = server.Shutdown(context.Background())

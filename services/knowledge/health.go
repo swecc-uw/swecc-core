@@ -15,13 +15,16 @@ type Health struct {
 	WatchedChannels   int  `json:"watched_channels"`
 }
 
-// healthServer answers 503 until the consumer has reached its queue once, so a
+// httpServer answers /health, and /ask and /backfill/progress for the bot.
+//
+// /health answers 503 until the consumer has reached its queue once, so a
 // release with a wrong RabbitMQ setting is not taken for a working one. Losing
 // RabbitMQ later keeps the 200: the consumer reconnects by itself, a restart
 // would not help, and consumer_connected tells the current state. Every other
 // route needs the key.
-func healthServer(consumer *Consumer, policy CapturePolicy, store MessageStore, apiKey string) *http.Server {
+func httpServer(consumer *Consumer, policy CapturePolicy, store MessageStore, ask AskService, apiKey string) *http.Server {
 	keyed := http.NewServeMux()
+	keyed.HandleFunc("POST /ask", askHandler(ask))
 	keyed.Handle("GET /backfill/progress", backfillProgressHandler(policy, store))
 
 	mux := http.NewServeMux()

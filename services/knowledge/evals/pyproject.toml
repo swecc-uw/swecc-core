@@ -8,6 +8,7 @@ description = "Compares models on answering questions from stored conversations"
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28",
+    "psycopg[binary]>=3.2",
     "pydantic>=2.10",
 ]
 

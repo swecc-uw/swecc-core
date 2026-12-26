@@ -695,3 +695,75 @@ class TestLifespan:
 
         # Assert
         mock_shutdown.assert_called_once()
+
+
+class TestKnowledgeAnswer:
+    """POST /knowledge/answer, called by the knowledge service for /ask."""
+
+    def test_returns_the_model_reply(self, client):
+        model = MagicMock()
+        model.model_name = "test/model"
+        model.prompt_model = AsyncMock(return_value="A member reported 9 days [2].")
+        with patch("app.main.knowledge_client", model):
+            response = client.post(
+                "/knowledge/answer", json={"system": "the rules", "prompt": "the messages"}
+            )
+
+        assert response.status_code == APIStatus.HTTP_200_OK
+        assert response.json() == {"answer": "A member reported 9 days [2]."}
+        model.prompt_model.assert_awaited_once_with("the messages", "the rules")
+
+    def test_never_logs_the_prompt_or_the_reply(self, client, caplog):
+        model = MagicMock()
+        model.model_name = "test/model"
+        model.prompt_model = AsyncMock(return_value="reply-text-from-members")
+        with patch("app.main.knowledge_client", model), caplog.at_level("DEBUG"):
+            client.post(
+                "/knowledge/answer", json={"system": "the rules", "prompt": "member-message-text"}
+            )
+
+        assert "member-message-text" not in caplog.text
+        assert "reply-text-from-members" not in caplog.text
+
+    def test_a_model_failure_is_a_502_without_the_content(self, client, caplog):
+        model = MagicMock()
+        model.prompt_model = AsyncMock(side_effect=RuntimeError("member-message-text"))
+        with patch("app.main.knowledge_client", model), caplog.at_level("DEBUG"):
+            response = client.post(
+                "/knowledge/answer", json={"system": "the rules", "prompt": "member-message-text"}
+            )
+
+        assert response.status_code == APIStatus.HTTP_502_BAD_GATEWAY
+        assert response.json() == {"error": "The model did not answer."}
+        assert "member-message-text" not in caplog.text
+
+    def test_uses_its_own_model_at_a_low_temperature(self, monkeypatch):
+        from app.llm.openrouter import OpenRouter
+
+        monkeypatch.setenv("OPENROUTER_MODEL", "chat/model")
+        assert OpenRouter().model_name == "chat/model"
+        assert OpenRouter().temperature == 0.7
+        pinned = OpenRouter(model_name="knowledge/model", temperature=0.2)
+        assert pinned.model_name == "knowledge/model"
+        assert pinned.temperature == 0.2
+
+    def test_defaults_to_the_model_the_evals_chose_not_the_chat_model(self):
+        from app.main import DEFAULT_KNOWLEDGE_MODEL, knowledge_client
+
+        assert DEFAULT_KNOWLEDGE_MODEL == "meta/muse-ember-1.1"
+        assert knowledge_client.model_name == DEFAULT_KNOWLEDGE_MODEL
+
+    async def test_asks_for_minimal_reasoning_so_the_reply_is_not_cut_off(self):
+        from app.main import knowledge_client
+
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        http = AsyncMock()
+        http.__aenter__.return_value = http
+        http.post.return_value = response
+        with patch("app.llm.openrouter.httpx.AsyncClient", return_value=http):
+            await knowledge_client.prompt_model("the messages", "the rules")
+
+        body = http.post.await_args.kwargs["json"]
+        assert body["reasoning"] == {"exclude": True, "effort": "minimal"}
+        assert body["temperature"] == 0.2

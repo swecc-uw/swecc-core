@@ -1,6 +1,6 @@
 # swecc-knowledge
 
-Stores messages from chosen Discord channels so the bot can later answer recruiting questions from them. This is the capture stage only: the service consumes the bot's message, edit, delete, channel delete, opt-out, leave and backfill events from RabbitMQ and keeps eligible messages in the `knowledge.message` table.
+Stores messages from chosen Discord channels and answers members' recruiting questions from them. The service consumes the bot's message, edit, delete, channel delete, opt-out, leave and backfill events from RabbitMQ and keeps eligible messages in the `knowledge.message` table. The bot's `/ask` command sends a question to this service, which searches the stored messages and has a model answer from what it found.
 
 A message is stored when all of these hold:
 
@@ -70,6 +70,41 @@ A message deleted between the bot reading its page and this service applying it 
 
 What an admin removed with `delete` or `purge-author` is remembered for a week only, by choice, so that no record of it is kept long term. The messages are still on Discord, so a backfill that reads them more than a week later stores them again. To keep them out, delete them on Discord too, or repeat the admin command after the backfill.
 
+## Asking
+
+`/ask question:<text>` in the bot calls `POST /ask` here. What happens to a question:
+
+1. The limits below are checked and the question is counted.
+2. Stored messages are searched by word stem, with the question's words OR-ed. Each match brings the message it replies to and the conversation around it (same channel, up to 15 minutes before and an hour after), because a chat answer such as "9 days for me" rarely repeats the question's words. At most 16 messages go to the model.
+3. The prompt numbers the messages and replaces each author with a letter. It is sent to the ai service (`POST /knowledge/answer`), which holds the model key. The model is `meta/muse-ember-1.1`, which passed every attempt of the evals; `KNOWLEDGE_MODEL` on the ai service overrides it.
+4. The sources are read again once the model has replied. If one was deleted, edited or purged in the meantime, or its author opted out, the reply is dropped and the question is asked once more of what is stored now. If they change again, the member is told to try again.
+5. The reply is dropped if it cites a number it was not given or cites nothing. Otherwise it goes back to the bot with the messages it cites.
+
+The bot posts the question in the channel and the answer in a thread under it, with links to the cited messages. Refusals, limits and "no notes on that" go to the asking member only.
+
+What keeps this safe:
+
+| Rule | Where it is enforced |
+|---|---|
+| Nothing by a member who opted out reaches an answer | Opt-out removes their messages, and the search queries also exclude them. Search reads the live table; nothing is cached or indexed elsewhere. |
+| An answer never shows what its readers could not already read | The bot sends the channels that every verified member can read and that everyone who can see the channel the question was asked in can read too, and only those and their threads are searched. So a question asked in a channel open to unverified people is answered from channels they can read. |
+| Answers do not name members | The model sees authors as letters and is told not to write names. |
+| Verified members in the server only | The bot. |
+| One question per member per `KNOWLEDGE_ASK_COOLDOWN_SECONDS` (default 60), `KNOWLEDGE_ASK_MEMBER_DAILY` per member (20) and `KNOWLEDGE_ASK_SERVER_DAILY` for everyone (300) in any 24 hours | Here, from the `knowledge.ask` table, which holds who asked and when and is emptied after a day. A bot restart does not reset it. |
+| Questions up to `KNOWLEDGE_ASK_MAX_QUESTION` characters (300), answers up to 1,500 | Here; the bot also limits the option. |
+| No pings | The bot sends with mentions disabled. |
+| The question and answer are not logged | Here and on the ai service's `/knowledge/answer`. The log line has the asker, the outcome and the time taken. |
+
+A question that fails because the model did not give a usable answer is not counted against the member.
+
+`POST /ask` is refused without the [key](#access) that only the bot has. That matters most here: this service takes the bot's word for who is asking and which channels the readers can see.
+
+Taking a channel off `KNOWLEDGE_CHANNEL_IDS` stops its messages from being stored and from being used in answers, those in its threads included. What was stored before stays in the database, so putting the channel back brings it back. To remove them instead, use `channel-deleted` from the [admin commands](#admin-commands); after that the channel can never be captured again.
+
+Private threads are never searched, because neither capture nor backfill stores their messages. That holds for a private thread under a searchable channel too.
+
+`make evals a='ask --models ...'` measures answer quality through this whole path; see `evals/README.md`.
+
 ## Layout
 
 The service is one Go program. Go 1.26 or newer is the only thing to install.
@@ -77,6 +112,8 @@ The service is one Go program. Go 1.26 or newer is the only thing to install.
 | File | What it holds |
 |---|---|
 | `main.go` | Command line: `serve` (default), `migrate`, `admin`, `health` |
+| `search.go` | Finding the messages for a question, and the ask limits |
+| `ask.go`, `ask_http.go` | The prompt, the checks on the model's reply, `POST /ask` and the call to the ai service |
 | `settings.go` | Environment variables |
 | `events.go` | The event types and strict parsing of what the bot sends |
 | `policy.go` | The rules above |

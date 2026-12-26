@@ -71,6 +71,66 @@ SELECT EXISTS (SELECT 1 FROM knowledge.opt_out WHERE author_id = $1);
 -- name: ListOptOuts :many
 SELECT * FROM knowledge.opt_out ORDER BY opted_out_at DESC;
 
+-- Messages sharing a word stem with the question, best match first. The
+-- question's words are OR-ed, because a chat answer rarely repeats every word
+-- of the question. Only the given channels (and threads under them) are
+-- searched, and never a member who opted out. A channel no longer on the watch
+-- list keeps its stored messages, so watched_ids leaves those out.
+-- name: SearchMessages :many
+SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
+FROM knowledge.message m,
+     (SELECT replace(plainto_tsquery('english', sqlc.arg(question)::text)::text, '&', '|')::tsquery AS terms) q
+WHERE to_tsvector('english', m.content) @@ q.terms
+  AND (m.channel_id = ANY (sqlc.arg(channel_ids)::bigint[])
+       OR m.parent_channel_id = ANY (sqlc.arg(channel_ids)::bigint[]))
+  AND (m.channel_id = ANY (sqlc.arg(watched_ids)::bigint[])
+       OR m.parent_channel_id = ANY (sqlc.arg(watched_ids)::bigint[]))
+  AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
+ORDER BY ts_rank(to_tsvector('english', m.content), q.terms) DESC, m.created_at DESC
+LIMIT sqlc.arg(row_limit);
+
+-- The conversation around a match: what was posted in the same channel
+-- shortly before and after it.
+-- name: NearbyMessages :many
+SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
+FROM knowledge.message m
+WHERE m.channel_id = sqlc.arg(channel_id)
+  AND m.created_at BETWEEN sqlc.arg(earliest)::timestamptz AND sqlc.arg(latest)::timestamptz
+  AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
+ORDER BY abs(extract(epoch FROM m.created_at - sqlc.arg(around)::timestamptz))
+LIMIT sqlc.arg(row_limit);
+
+-- name: MessagesByID :many
+SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
+FROM knowledge.message m
+WHERE m.message_id = ANY (sqlc.arg(message_ids)::bigint[])
+  AND (m.channel_id = ANY (sqlc.arg(channel_ids)::bigint[])
+       OR m.parent_channel_id = ANY (sqlc.arg(channel_ids)::bigint[]))
+  AND (m.channel_id = ANY (sqlc.arg(watched_ids)::bigint[])
+       OR m.parent_channel_id = ANY (sqlc.arg(watched_ids)::bigint[]))
+  AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id);
+
+-- Checks one question at a time, whoever asks: one limit is per member and one
+-- is shared by everyone, and questions sent together must not both pass either.
+-- name: LockAsks :exec
+SELECT pg_advisory_xact_lock(hashtextextended('knowledge.ask', 0));
+
+-- name: DeleteAsksBefore :exec
+DELETE FROM knowledge.ask WHERE asked_at < $1;
+
+-- name: CountAsks :one
+SELECT count(*) FROM knowledge.ask;
+
+-- Newest first.
+-- name: AsksByMember :many
+SELECT asked_at FROM knowledge.ask WHERE asker_id = $1 ORDER BY asked_at DESC;
+
+-- name: RecordAsk :exec
+INSERT INTO knowledge.ask (asker_id, asked_at) VALUES ($1, $2);
+
+-- name: ForgetAsk :exec
+DELETE FROM knowledge.ask WHERE asker_id = $1 AND asked_at = $2;
+
 -- name: DeleteMessagesByAuthorThrough :execrows
 DELETE FROM knowledge.message
 WHERE author_id = @author_id AND created_at <= @through::timestamptz;

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Optional
@@ -7,6 +8,7 @@ from typing import Optional
 from fastapi import FastAPI, Response
 from fastapi import status as APIStatus
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from .config import settings
@@ -18,6 +20,19 @@ from .polling import PollingRequest, Status, generate_request_id
 
 # Discord bot chat. Resume review still calls Gemini from mq/consumers.py.
 client = OpenRouter()
+# Answers for the knowledge service's /ask. The default did best on
+# the knowledge evals and never repeated a member's name or address;
+# KNOWLEDGE_MODEL overrides it. It is deliberately not the bot chat's free
+# pool, whose providers may keep prompts. A low temperature keeps the answer
+# on the quoted messages. Minimal reasoning leaves room for the reply: with the
+# chat's token budget, a quarter of the hard eval cases were cut off. The evals
+# use the same settings (services/knowledge/evals/openrouter.py).
+DEFAULT_KNOWLEDGE_MODEL = "meta/muse-ember-1.1"
+knowledge_client = OpenRouter(
+    model_name=os.getenv("KNOWLEDGE_MODEL") or DEFAULT_KNOWLEDGE_MODEL,
+    temperature=0.2,
+    reasoning_effort="minimal",
+)
 ctx = ContextManager()
 
 waiting_requests: dict[str, PollingRequest] = {}
@@ -175,6 +190,28 @@ async def status(request_id: str, response: Response):
         # Unreachable
         response.status_code = APIStatus.HTTP_500_INTERNAL_SERVER_ERROR
         return {"error": "Unknown status."}
+
+
+class KnowledgeAnswerRequest(BaseModel):
+    system: str
+    prompt: str
+
+
+# The prompt holds members' messages and the reply is built from them, so
+# unlike the inference routes this one logs neither. The knowledge service
+# waits for the reply, so there is no polling.
+@app.post("/knowledge/answer")
+async def knowledge_answer(request: KnowledgeAnswerRequest):
+    try:
+        answer = await knowledge_client.prompt_model(request.prompt, request.system)
+    except Exception as e:
+        logger.error("Knowledge answer failed error_type=%s", type(e).__name__)
+        return JSONResponse(
+            status_code=APIStatus.HTTP_502_BAD_GATEWAY,
+            content={"error": "The model did not answer."},
+        )
+    logger.info("Knowledge answer served model=%s", knowledge_client.model_name)
+    return {"answer": answer}
 
 
 if __name__ == "__main__":

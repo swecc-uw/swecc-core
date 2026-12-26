@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+type KnowledgeAsk struct {
+	AskerID AuthorID
+	AskedAt time.Time
+}
+
 type KnowledgeBackfillProgress struct {
 	ChannelID       ChannelID
 	ParentChannelID *ChannelID

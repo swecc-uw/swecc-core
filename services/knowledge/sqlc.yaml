@@ -34,6 +34,8 @@ sql:
             go_type: {type: ChannelID}
           - column: knowledge.opt_out.author_id
             go_type: {type: AuthorID}
+          - column: knowledge.ask.asker_id
+            go_type: {type: AuthorID}
           - column: knowledge.withheld_message.message_id
             go_type: {type: MessageID}
           - column: knowledge.member_purge.author_id

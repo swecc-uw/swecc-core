@@ -25,6 +25,7 @@ func respond(server *http.Server, method, target, authorization string) *httptes
 // Every route but /health. A path that does not exist is refused in the same
 // way, so a route added later is covered without being listed here.
 var keyedRoutes = []struct{ method, target string }{
+	{http.MethodPost, "/ask"},
 	{http.MethodGet, "/backfill/progress?channel_id=88421"},
 	{http.MethodGet, "/a-route-added-later"},
 }
@@ -35,7 +36,7 @@ func TestRoutesAreRefusedWithoutTheRightKey(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	defer slog.SetDefault(before)
 
-	server := healthServer(&Consumer{}, testSettings.Policy, emptyStore(t), testKey)
+	server := httpServer(&Consumer{}, testSettings.Policy, emptyStore(t), AskService{}, testKey)
 	for _, route := range keyedRoutes {
 		for _, authorization := range []string{"", "Bearer", "Bearer ", "Bearer wrong-key", testKey, "Bearer " + testKey + "x"} {
 			response := respond(server, route.method, route.target, authorization)
@@ -50,7 +51,7 @@ func TestRoutesAreRefusedWithoutTheRightKey(t *testing.T) {
 }
 
 func TestRoutesAreClosedWhileNoKeyIsConfigured(t *testing.T) {
-	server := healthServer(&Consumer{}, testSettings.Policy, emptyStore(t), "")
+	server := httpServer(&Consumer{}, testSettings.Policy, emptyStore(t), AskService{}, "")
 	for _, route := range keyedRoutes {
 		for _, authorization := range []string{"", "Bearer", "Bearer "} {
 			response := respond(server, route.method, route.target, authorization)
@@ -63,7 +64,7 @@ func TestHealthNeedsNoKey(t *testing.T) {
 	consumer := &Consumer{}
 	consumer.started.Store(true)
 	for _, key := range []string{"", testKey} {
-		server := healthServer(consumer, testSettings.Policy, MessageStore{}, key)
+		server := httpServer(consumer, testSettings.Policy, MessageStore{}, AskService{}, key)
 		expect(t, "health", respond(server, http.MethodGet, "/health", "").Code, http.StatusOK)
 	}
 }
