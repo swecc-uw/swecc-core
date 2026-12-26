@@ -99,6 +99,8 @@ A question that fails because the model did not give a usable answer is not coun
 
 `POST /ask` is refused without the [key](#access) that only the bot has. That matters most here: this service takes the bot's word for who is asking and which channels the readers can see.
 
+Taking a channel off `KNOWLEDGE_CHANNEL_IDS` stops its messages from being stored and from being used in answers, those in its threads included. What was stored before stays in the database, so putting the channel back brings it back. To remove them instead, use `channel-deleted` from the [admin commands](#admin-commands); after that the channel can never be captured again.
+
 Private threads are never searched, because neither capture nor backfill stores their messages. That holds for a private thread under a searchable channel too.
 
 `make evals a='ask --models ...'` measures answer quality through this whole path; see `evals/README.md`.

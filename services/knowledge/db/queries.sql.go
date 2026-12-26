@@ -426,12 +426,15 @@ FROM knowledge.message m
 WHERE m.message_id = ANY ($1::bigint[])
   AND (m.channel_id = ANY ($2::bigint[])
        OR m.parent_channel_id = ANY ($2::bigint[]))
+  AND (m.channel_id = ANY ($3::bigint[])
+       OR m.parent_channel_id = ANY ($3::bigint[]))
   AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
 `
 
 type MessagesByIDParams struct {
 	MessageIds []int64
 	ChannelIds []int64
+	WatchedIds []int64
 }
 
 type MessagesByIDRow struct {
@@ -444,7 +447,7 @@ type MessagesByIDRow struct {
 }
 
 func (q *Queries) MessagesByID(ctx context.Context, arg MessagesByIDParams) ([]MessagesByIDRow, error) {
-	rows, err := q.db.Query(ctx, messagesByID, arg.MessageIds, arg.ChannelIds)
+	rows, err := q.db.Query(ctx, messagesByID, arg.MessageIds, arg.ChannelIds, arg.WatchedIds)
 	if err != nil {
 		return nil, err
 	}
@@ -746,14 +749,17 @@ FROM knowledge.message m,
 WHERE to_tsvector('english', m.content) @@ q.terms
   AND (m.channel_id = ANY ($2::bigint[])
        OR m.parent_channel_id = ANY ($2::bigint[]))
+  AND (m.channel_id = ANY ($3::bigint[])
+       OR m.parent_channel_id = ANY ($3::bigint[]))
   AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
 ORDER BY ts_rank(to_tsvector('english', m.content), q.terms) DESC, m.created_at DESC
-LIMIT $3
+LIMIT $4
 `
 
 type SearchMessagesParams struct {
 	Question   string
 	ChannelIds []int64
+	WatchedIds []int64
 	RowLimit   int32
 }
 
@@ -769,9 +775,15 @@ type SearchMessagesRow struct {
 // Messages sharing a word stem with the question, best match first. The
 // question's words are OR-ed, because a chat answer rarely repeats every word
 // of the question. Only the given channels (and threads under them) are
-// searched, and never a member who opted out.
+// searched, and never a member who opted out. A channel no longer on the watch
+// list keeps its stored messages, so watched_ids leaves those out.
 func (q *Queries) SearchMessages(ctx context.Context, arg SearchMessagesParams) ([]SearchMessagesRow, error) {
-	rows, err := q.db.Query(ctx, searchMessages, arg.Question, arg.ChannelIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, searchMessages,
+		arg.Question,
+		arg.ChannelIds,
+		arg.WatchedIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

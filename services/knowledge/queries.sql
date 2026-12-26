@@ -74,7 +74,8 @@ SELECT * FROM knowledge.opt_out ORDER BY opted_out_at DESC;
 -- Messages sharing a word stem with the question, best match first. The
 -- question's words are OR-ed, because a chat answer rarely repeats every word
 -- of the question. Only the given channels (and threads under them) are
--- searched, and never a member who opted out.
+-- searched, and never a member who opted out. A channel no longer on the watch
+-- list keeps its stored messages, so watched_ids leaves those out.
 -- name: SearchMessages :many
 SELECT m.message_id, m.channel_id, m.reply_to_id, m.author_id, m.content, m.created_at
 FROM knowledge.message m,
@@ -82,6 +83,8 @@ FROM knowledge.message m,
 WHERE to_tsvector('english', m.content) @@ q.terms
   AND (m.channel_id = ANY (sqlc.arg(channel_ids)::bigint[])
        OR m.parent_channel_id = ANY (sqlc.arg(channel_ids)::bigint[]))
+  AND (m.channel_id = ANY (sqlc.arg(watched_ids)::bigint[])
+       OR m.parent_channel_id = ANY (sqlc.arg(watched_ids)::bigint[]))
   AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id)
 ORDER BY ts_rank(to_tsvector('english', m.content), q.terms) DESC, m.created_at DESC
 LIMIT sqlc.arg(row_limit);
@@ -103,6 +106,8 @@ FROM knowledge.message m
 WHERE m.message_id = ANY (sqlc.arg(message_ids)::bigint[])
   AND (m.channel_id = ANY (sqlc.arg(channel_ids)::bigint[])
        OR m.parent_channel_id = ANY (sqlc.arg(channel_ids)::bigint[]))
+  AND (m.channel_id = ANY (sqlc.arg(watched_ids)::bigint[])
+       OR m.parent_channel_id = ANY (sqlc.arg(watched_ids)::bigint[]))
   AND NOT EXISTS (SELECT 1 FROM knowledge.opt_out o WHERE o.author_id = m.author_id);
 
 -- Checks one question at a time, whoever asks: one limit is per member and one

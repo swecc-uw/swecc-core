@@ -93,6 +93,7 @@ func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 	}()
 
 	ask := AskService{
+		Policy:           settings.Policy,
 		Store:            store,
 		Answerer:         AIAnswerer{URL: settings.AIURL, Client: &http.Client{Timeout: 60 * time.Second}},
 		Limits:           settings.AskLimits,

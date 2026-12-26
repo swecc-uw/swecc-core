@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -290,7 +290,7 @@ class Database:
 
 @asynccontextmanager
 async def running_service(
-    database: Database, ai_url: str, api_key: str, log: Path
+    database: Database, ai_url: str, api_key: str, channels: Iterable[int], log: Path
 ) -> AsyncIterator[None]:
     """Builds the service, runs it against the scratch database, and stops it after."""
     with tempfile.TemporaryDirectory() as directory:
@@ -304,8 +304,8 @@ async def running_service(
             "DB_NAME": database.name,
             "AI_API_URL": ai_url,
             "KNOWLEDGE_API_KEY": api_key,
-            # Nothing is captured during an eval, and the limits are lifted.
-            "KNOWLEDGE_CHANNEL_IDS": "",
+            # /ask only reads captured channels. The per-member and daily limits are lifted.
+            "KNOWLEDGE_CHANNEL_IDS": ",".join(map(str, channels)),
             "KNOWLEDGE_ASK_MEMBER_DAILY": "1000000",
             "KNOWLEDGE_ASK_SERVER_DAILY": "1000000",
             "RABBIT_HOST": os.environ.get("RABBIT_HOST", "localhost"),
@@ -349,11 +349,12 @@ async def ask_all(
     database = Database.from_environment()
     database.create_if_missing()
     under_test = ModelUnderTest()
+    seeded = seed(cases)
     api_key = secrets.token_hex(16)
     with stand_in_ai(provider, under_test, asyncio.get_running_loop()) as ai_url:
         # Starting the service applies its migrations to the scratch database.
-        async with running_service(database, ai_url, api_key, log):
-            database.replace_messages(seed(cases).rows)
+        async with running_service(database, ai_url, api_key, seeded.channels.values(), log):
+            database.replace_messages(seeded.rows)
             async with httpx.AsyncClient(timeout=httpx.Timeout(150)) as client:
                 return await run_pipeline(
                     HttpService(client, api_key), under_test, models, cases, repeats, pooled

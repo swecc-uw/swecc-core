@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -83,6 +85,7 @@ var (
 )
 
 type AskService struct {
+	Policy           CapturePolicy
 	Store            MessageStore
 	Answerer         Answerer
 	Limits           AskLimits
@@ -119,7 +122,10 @@ func (a AskService) Ask(ctx context.Context, request AskRequest) (AskResponse, e
 
 	answering, stop := context.WithTimeout(ctx, a.Timeout)
 	defer stop()
-	response, err := a.answer(answering, question, request.ChannelIDs)
+	// The bot does not know which channels are captured now, and a channel taken
+	// off the list keeps its stored messages until someone removes them.
+	scope := SearchScope{Readable: request.ChannelIDs, Watched: slices.Collect(maps.Keys(a.Policy.WatchedChannels))}
+	response, err := a.answer(answering, question, scope)
 	if err != nil {
 		// The member did nothing wrong, so the failed attempt does not count.
 		// A fresh context: the caller's may be the reason for the failure.
@@ -136,9 +142,9 @@ func (a AskService) Ask(ctx context.Context, request AskRequest) (AskResponse, e
 // while the model is replying.
 const askAttempts = 2
 
-func (a AskService) answer(ctx context.Context, question string, channels []db.ChannelID) (AskResponse, error) {
+func (a AskService) answer(ctx context.Context, question string, scope SearchScope) (AskResponse, error) {
 	for attempt := 1; ; attempt++ {
-		sources, err := a.Store.FindSources(ctx, question, channels, a.Search)
+		sources, err := a.Store.FindSources(ctx, question, scope, a.Search)
 		if err != nil {
 			return AskResponse{}, err
 		}
@@ -153,7 +159,7 @@ func (a AskService) answer(ctx context.Context, question string, channels []db.C
 		// in that time, or whose author opted out, may be restated anywhere in
 		// the reply, cited or not, so the whole reply is dropped and the
 		// question is asked again of what is stored now.
-		unchanged, err := a.Store.SourcesUnchanged(ctx, sources, channels)
+		unchanged, err := a.Store.SourcesUnchanged(ctx, sources, scope)
 		if err != nil {
 			return AskResponse{}, err
 		}
