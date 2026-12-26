@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repo shape
 
-Python monorepo for SWECC's backend. Each service in `services/` is independently built, tested, and deployed; all share one root `.env`, one root `docker-compose.yml`, and one Postgres / Redis / RabbitMQ stack defined at the root.
+Python monorepo for SWECC's backend (one service, `knowledge`, is Go). Each service in `services/` is independently built, tested, and deployed; all share one root `.env`, one root `docker-compose.yml`, and one Postgres / Redis / RabbitMQ stack defined at the root.
 
 | Service | Port | Stack | Purpose |
 |---|---|---|---|
@@ -13,6 +13,7 @@ Python monorepo for SWECC's backend. Each service in `services/` is independentl
 | `services/ai` | 8008 | FastAPI (uvicorn) | LLM service (resume review via Gemini). Consumes from RabbitMQ. |
 | `services/chronos` | 8002 | FastAPI (uvicorn) | Metrics collection; mounts the host docker socket. |
 | `services/bot` | — | discord.py | Discord bot. Calls server API + publishes to RabbitMQ. |
+| `services/knowledge` | 8012 | Go, sqlc | Stores Discord messages from chosen channels. Consumes from RabbitMQ; owns the `knowledge` Postgres schema through its own SQL migrations. |
 | `services/scheduler` | — | bash + cron | Cron job runner (optional locally — commented out in compose). |
 | `services/bench/{api,sandbox,worker}` | 8010 (api) | FastAPI | BenchAnything backend (LLM eval). See "Bench" below. |
 
@@ -32,6 +33,7 @@ docker compose up                          # everything
 docker compose up server bot               # subset
 docker compose --profile with-nginx up     # add nginx reverse proxy on :80
 docker compose --profile bench-worker up   # bench-worker is opt-in (profile)
+docker compose --profile knowledge up      # knowledge is opt-in (profile)
 ```
 
 Requires `.env` at repo root (template in `.env.example`; ask @elimelt for the real file). `server` runs `python manage.py migrate` on startup — `bench-api` depends on this because it shares the same Postgres database for `bench_*` tables.
@@ -58,6 +60,10 @@ To run a single pytest test:
 cd services/<svc> && python3 -m pytest tests/test_foo.py::TestBar::test_baz -v
 ```
 
+### Knowledge service
+
+`services/knowledge` is the one Go service: a single binary built from `services/knowledge/*.go`, with its own Makefile (`make help` there). From the root, `./s/ci/lint.sh knowledge`, `./s/ci/test.sh knowledge` and `make test-knowledge` work; its tests need Go, Postgres and RabbitMQ (`docker compose up -d db rabbitmq`) and are not part of a bare `make test`. SQL is type-checked: queries live in `queries.sql`, tables in `migrations/*.sql`, and `make generate` (sqlc) turns them into the Go code in `db/`. Never edit the generated files in `db/`; change the SQL and regenerate, and CI fails if they disagree. To change a table, run `make migration m='...'`, fill in the new file, then `make generate`. `knowledge admin` (or `make admin a='stats'`) inspects and removes stored messages.
+
 ### Lint
 
 Pre-commit (black, isort, flake8, line-length 100) is enforced in CI. Locally:
@@ -78,13 +84,13 @@ Deploy is GitHub-Actions-driven on push to `main` — path filters in `.github/w
 
 **Shared infra, separate services.** Postgres, Redis, and RabbitMQ live in the root `docker-compose.yml` and every service connects via `DB_HOST=swecc-db-instance` / `REDIS_HOST=swecc-redis-instance` / `RABBIT_HOST=swecc-rabbitmq-instance`. Services do *not* own their own infra containers.
 
-**`server` is the source of truth for the DB schema.** Every Django app under `services/server/server/` (including `bench`) defines models; `server` runs `manage.py migrate` at boot. Other services that touch the DB (currently just `bench-api`) connect to the same database and rely on `server` having migrated first — note the `depends_on: server: service_started` on `bench-api`.
+**`server` is the source of truth for the DB schema.** Every Django app under `services/server/server/` (including `bench`) defines models; `server` runs `manage.py migrate` at boot. Other services that touch the DB (currently just `bench-api`) connect to the same database and rely on `server` having migrated first — note the `depends_on: server: service_started` on `bench-api`. The exception is `knowledge`, which keeps its tables in its own `knowledge` schema and applies its own migrations at container start.
 
 **Bench is one product, three containers.** `services/bench/{api,sandbox,worker}` are independently deployed but share `services/bench/common/bench_common/` (a pip-installable kernel). Build contexts are non-standard so the Dockerfiles can `COPY common/` into the image — `bench-api`'s context is even wider (`./services`) because it also embeds the Django bench app from `services/server/server/bench/`. See `s/lib.sh:build_context()` and `services/bench/README.md` for the full picture. `bench-api` is FastAPI but uses Django's async ORM — it calls `django.setup()` at boot with a minimal `app/django_settings.py`.
 
 **Env-author CLI (PyPI):** Only **`swecc-mesocosm`** is published (`packages/swecc-mesocosm/`). Users run **`mesocosm`** only (`mesocosm init`, `mesocosm run local`, `mesocosm auth login`, …). Implementation lives in `bench_common` (`services/bench/common/`) and is bundled into that wheel — not a separate PyPI package and no `bench` console script. See `packages/swecc-mesocosm/PACKAGING.md`.
 
-**RabbitMQ is the cross-service bus.** `server` and `bot` publish; `ai` and `sockets` consume. Each service owns its `mq/` module with producer/consumer code; there is no shared client library.
+**RabbitMQ is the cross-service bus.** `server` and `bot` publish; `ai`, `sockets` and `knowledge` consume. Each service owns its `mq/` module with producer/consumer code; there is no shared client library.
 
 **Per-service deploys with shared CI.** `.github/workflows/ci.yml` runs lint+test for *every* service on every PR (matrix build, fail-fast off). `detect-changes` then path-filters which services actually need a Docker image rebuild — only those run the `build` job. Each `deploy-<service>.yml` has its own path filter so a server-only PR doesn't redeploy the bot.
 

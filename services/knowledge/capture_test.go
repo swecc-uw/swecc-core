@@ -1,0 +1,157 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/swecc-uw/swecc-core/services/knowledge/db"
+)
+
+func TestEligibleMessageIsStoredWithItsContext(t *testing.T) {
+	capture := testCapture(t)
+	expect[Outcome](t, "outcome", handle(t, capture, created()), Stored)
+
+	row := stored(t, capture.Store, messageID)
+	if row == nil {
+		t.Fatal("not stored")
+	}
+	expect(t, "author", row.AuthorID, author)
+	expect(t, "channel", row.ChannelID, watchedChannel)
+	expect(t, "reply to", *row.ReplyToID, 1295549998877)
+	expect(t, "content", row.Content, "got my invite 9 days after")
+	expect(t, "created at", row.CreatedAt.Equal(postedAt), true)
+	expect(t, "edited at", row.EditedAt, nil)
+}
+
+func TestIneligibleMessageIsSkippedAndNotStored(t *testing.T) {
+	capture := testCapture(t)
+	outcome := handle(t, capture, created(func(e *MessageCreated) { e.ChannelID = 5 }))
+	expect[Outcome](t, "outcome", outcome, Skipped{ChannelNotWatched})
+	expect(t, "stored", stored(t, capture.Store, messageID), nil)
+}
+
+func TestPrivateThreadMessageIsNotStoredButItsRemovalsStillApply(t *testing.T) {
+	capture := testCapture(t)
+	inPrivateThread := created(func(e *MessageCreated) {
+		e.ChannelID, e.ParentChannelID, e.InPrivateThread = 99001, new(watchedChannel), true
+	})
+	expect[Outcome](t, "outcome", handle(t, capture, inPrivateThread), Skipped{PrivateThread})
+	expect(t, "stored", stored(t, capture.Store, messageID), nil)
+	expect[Outcome](t, "edit", handle(t, capture, edited("9 days", 5)), EditIgnored)
+	expect[Outcome](t, "delete", handle(t, capture, deleted()), DeleteIgnored)
+}
+
+func TestRedeliveredMessageDoesNotUndoALaterEdit(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, created())
+	handle(t, capture, edited("9 days", 5))
+	expect[Outcome](t, "outcome", handle(t, capture, created()), AlreadyStored)
+	expect(t, "content", stored(t, capture.Store, messageID).Content, "9 days")
+}
+
+func TestOnlyANewerEditReplacesTheContent(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, created())
+	expect[Outcome](t, "newer edit", handle(t, capture, edited("second edit", 10)), Edited)
+	expect[Outcome](t, "older edit", handle(t, capture, edited("first edit", 5)), EditIgnored)
+
+	row := stored(t, capture.Store, messageID)
+	expect(t, "content", row.Content, "second edit")
+	expect(t, "edited at", row.EditedAt.Equal(edited("", 10).EditedAt), true)
+}
+
+func TestEditOrDeleteOfAMessageNeverStoredChangesNothing(t *testing.T) {
+	capture := testCapture(t)
+	expect[Outcome](t, "edit", handle(t, capture, edited("9 days", 5)), EditIgnored)
+	expect[Outcome](t, "delete", handle(t, capture, deleted()), DeleteIgnored)
+	expect(t, "stored", stored(t, capture.Store, messageID), nil)
+}
+
+func TestDeleteRemovesTheStoredMessage(t *testing.T) {
+	capture := testCapture(t)
+	handle(t, capture, created())
+	expect[Outcome](t, "outcome", handle(t, capture, deleted()), Deleted)
+	expect(t, "stored", stored(t, capture.Store, messageID), nil)
+}
+
+const (
+	otherMessage db.MessageID = 2
+	laterMessage db.MessageID = 3
+)
+
+// stockedCapture holds one message from each of two authors.
+func stockedCapture(t *testing.T) CaptureService {
+	capture := testCapture(t)
+	handle(t, capture, created())
+	handle(t, capture, created(func(e *MessageCreated) { e.MessageID, e.AuthorID = otherMessage, otherAuthor }))
+	return capture
+}
+
+func later(e *MessageCreated) { e.MessageID = laterMessage }
+
+func TestOptOutRemovesOnlyThatMembersMessages(t *testing.T) {
+	capture := stockedCapture(t)
+	outcome := handle(t, capture, MemberOptedOut{author, hoursAfterPosting(1)})
+	expect[Outcome](t, "outcome", outcome, Purged{PurgedOptedOut, 1})
+	expect(t, "their message", stored(t, capture.Store, messageID), nil)
+	expect(t, "other message kept", stored(t, capture.Store, otherMessage) != nil, true)
+}
+
+func TestMessagesFromAnOptedOutMemberAreNotStored(t *testing.T) {
+	capture := stockedCapture(t)
+	handle(t, capture, MemberOptedOut{author, hoursAfterPosting(1)})
+	expect[Outcome](t, "outcome", handle(t, capture, created(later)), Skipped{AuthorOptedOut})
+	expect(t, "stored", stored(t, capture.Store, laterMessage), nil)
+}
+
+func TestRepeatedOptOutKeepsTheFirstTime(t *testing.T) {
+	capture := stockedCapture(t)
+	handle(t, capture, MemberOptedOut{author, hoursAfterPosting(1)})
+	outcome := handle(t, capture, MemberOptedOut{author, hoursAfterPosting(30)})
+	expect[Outcome](t, "outcome", outcome, Purged{PurgedOptedOut, 0})
+
+	optOuts, err := capture.Store.OptOuts(t.Context())
+	if err != nil || len(optOuts) != 1 {
+		t.Fatalf("opt-outs: %v, %v", optOuts, err)
+	}
+	expect(t, "author", optOuts[0].AuthorID, author)
+	expect(t, "time", optOuts[0].OptedOutAt.Equal(hoursAfterPosting(1)), true)
+}
+
+func TestOptInIsRefusedUntilTheWaitHasPassed(t *testing.T) {
+	capture := stockedCapture(t)
+	handle(t, capture, MemberOptedOut{author, hoursAfterPosting(1)})
+	outcome := handle(t, capture, MemberOptedIn{author, hoursAfterPosting(24.9)})
+	expect[Outcome](t, "outcome", outcome, OptInTooSoon)
+
+	optedOut, err := capture.Store.IsOptedOut(t.Context(), author)
+	expect(t, "still opted out", optedOut && err == nil, true)
+}
+
+func TestOptInAfterTheWaitResumesCaptureWithoutRestoringMessages(t *testing.T) {
+	capture := stockedCapture(t)
+	handle(t, capture, MemberOptedOut{author, hoursAfterPosting(1)})
+	outcome := handle(t, capture, MemberOptedIn{author, hoursAfterPosting(25)})
+	expect[Outcome](t, "outcome", outcome, OptInApplied)
+	expect(t, "old message", stored(t, capture.Store, messageID), nil)
+	expect[Outcome](t, "new message", handle(t, capture, created(later)), Stored)
+}
+
+func TestOptInFromAMemberWhoNeverOptedOutChangesNothing(t *testing.T) {
+	capture := stockedCapture(t)
+	outcome := handle(t, capture, MemberOptedIn{author, hoursAfterPosting(25)})
+	expect[Outcome](t, "outcome", outcome, OptInIgnored)
+	expect(t, "message kept", stored(t, capture.Store, messageID) != nil, true)
+
+	optOuts, err := capture.Store.OptOuts(t.Context())
+	expect(t, "opt-outs", len(optOuts) == 0 && err == nil, true)
+}
+
+func TestLeavingTheServerRemovesMessagesWithoutOptingOut(t *testing.T) {
+	capture := stockedCapture(t)
+	expect[Outcome](t, "outcome", handle(t, capture, MemberLeft{author}), Purged{PurgedLeftServer, 1})
+	expect(t, "their message", stored(t, capture.Store, messageID), nil)
+	expect(t, "other message kept", stored(t, capture.Store, otherMessage) != nil, true)
+
+	optedOut, err := capture.Store.IsOptedOut(t.Context(), author)
+	expect(t, "opted out", optedOut || err != nil, false)
+}

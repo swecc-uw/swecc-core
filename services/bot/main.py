@@ -8,13 +8,15 @@ import mq
 import mq.producers
 import slash_commands.admin as admin
 import slash_commands.auth as auth
+import slash_commands.knowledge as knowledge
 import slash_commands.misc as misc
 import slash_commands.reading as reading
 from APIs.GeminiAPI import GeminiAPI
 from APIs.SweccAPI import SweccAPI
 from discord.ext import commands
 from dotenv import load_dotenv
-from mq.events import DiscordEventType, MessageEvent, ReactionEvent
+from mq.capture import build_delete_events, build_edit_event, build_message_event
+from mq.events import ChannelDeleteEvent, DiscordEventType, MemberLeaveEvent, ReactionEvent
 from settings.context import BotContext
 from tasks.index import start_daily_tasks
 
@@ -47,6 +49,7 @@ async def on_ready():
 @client.event
 async def on_member_remove(member: discord.Member):
     if member.guild.id == bot_context.swecc_server:
+        await mq.producers.publish_member_leave_event(MemberLeaveEvent(discord_id=member.id))
         await bot_context.log(member, f"{member.display_name} ({member.id}) has left the server.")
 
 
@@ -68,11 +71,40 @@ async def on_message(message):
         return
 
     await mq.producers.publish_message_event(
-        MessageEvent(discord_id=member.id, channel_id=message.channel.id, content=message.content)
+        build_message_event(message, bot_context.verified_role_id)
     )
     await filter.filter_message(message, bot_context)
     await swecc.process_message_event(message)
     await gemini.process_message_event(message)
+
+
+@client.event
+async def on_raw_message_edit(payload: discord.RawMessageUpdateEvent):
+    event = build_edit_event(payload)
+    if event is not None:
+        await mq.producers.publish_message_edit_event(event)
+
+
+@client.event
+async def on_raw_message_delete(payload: discord.RawMessageDeleteEvent):
+    for event in build_delete_events([payload.message_id], payload.channel_id):
+        await mq.producers.publish_message_delete_event(event)
+
+
+@client.event
+async def on_raw_bulk_message_delete(payload: discord.RawBulkMessageDeleteEvent):
+    for event in build_delete_events(sorted(payload.message_ids), payload.channel_id):
+        await mq.producers.publish_message_delete_event(event)
+
+
+@client.event
+async def on_raw_thread_delete(payload: discord.RawThreadDeleteEvent):
+    await mq.producers.publish_channel_delete_event(ChannelDeleteEvent(payload.thread_id))
+
+
+@client.event
+async def on_guild_channel_delete(channel: discord.abc.GuildChannel):
+    await mq.producers.publish_channel_delete_event(ChannelDeleteEvent(channel.id))
 
 
 @client.event
@@ -137,6 +169,7 @@ misc.setup(client, bot_context)
 auth.setup(client, bot_context)
 admin.setup(client, bot_context)
 reading.setup(client, bot_context)
+knowledge.setup(client, bot_context)
 
 
 async def main():

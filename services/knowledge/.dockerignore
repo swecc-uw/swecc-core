@@ -1,0 +1,5 @@
+*_test.go
+*.md
+Makefile
+new-migration.sh
+sqlc.yaml

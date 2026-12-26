@@ -4,13 +4,21 @@ import logging
 import mq
 from mq.events import (
     AttendanceEvent,
+    ChannelDeleteEvent,
     ChannelSnapshot,
     CohortStatsUpdate,
+    KnowledgePreferenceEvent,
+    MemberLeaveEvent,
+    MessageDeleteEvent,
+    MessageEditEvent,
     MessageEvent,
     ReactionEvent,
 )
 
 logging.basicConfig(level=logging.INFO)
+
+# must match the queue in services/knowledge/consumer.go
+KNOWLEDGE_QUEUE = "knowledge.discord-message"
 
 
 @mq.producer(routing_key="discord.message")
@@ -18,6 +26,48 @@ async def publish_message_event(event: MessageEvent):
     logging.info(
         f"publishing message event for {event.discord_id} in channel {event.channel_id} with content {event.content}"
     )
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.message.edit")
+async def publish_message_edit_event(event: MessageEditEvent):
+    logging.info(f"publishing edit event for message {event.message_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.message.delete", confirm=True, retry=True, queue=KNOWLEDGE_QUEUE)
+async def publish_message_delete_event(event: MessageDeleteEvent):
+    logging.info(f"publishing delete event for message {event.message_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.channel.delete", confirm=True, retry=True, queue=KNOWLEDGE_QUEUE)
+async def publish_channel_delete_event(event: ChannelDeleteEvent):
+    logging.info(f"publishing delete event for channel {event.channel_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.knowledge.opt_out", confirm=True, queue=KNOWLEDGE_QUEUE)
+async def publish_knowledge_opt_out_event(event: KnowledgePreferenceEvent):
+    logging.info(f"publishing knowledge opt-out for member {event.discord_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.knowledge.opt_in", confirm=True, queue=KNOWLEDGE_QUEUE)
+async def publish_knowledge_opt_in_event(event: KnowledgePreferenceEvent):
+    logging.info(f"publishing knowledge opt-in for member {event.discord_id}")
+
+    return json.dumps(event.__dict__)
+
+
+@mq.producer(routing_key="discord.member.leave", confirm=True, retry=True, queue=KNOWLEDGE_QUEUE)
+async def publish_member_leave_event(event: MemberLeaveEvent):
+    logging.info(f"publishing leave event for member {event.discord_id}")
 
     return json.dumps(event.__dict__)
 

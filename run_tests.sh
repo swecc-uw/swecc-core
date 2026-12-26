@@ -40,6 +40,7 @@ SERVICES:
   bench-api         Run bench-api smoke tests
   bench-sandbox     Run bench-sandbox smoke tests
   bench-worker      Run bench-worker smoke tests
+  knowledge         Run knowledge service tests (needs Postgres and RabbitMQ; not part of all)
   all               Run all service tests (default)
 
 EXAMPLES:
@@ -81,7 +82,7 @@ while [[ $# -gt 0 ]]; do
       SERVICES=("${ALL_SERVICES[@]}")
       shift
       ;;
-    ai|bot|sockets|server|bench-api|bench-sandbox|bench-worker)
+    ai|bot|sockets|server|knowledge|bench-api|bench-sandbox|bench-worker)
       SERVICES+=("$1")
       shift
       ;;
@@ -223,6 +224,36 @@ test_bench_service() {
   fi
 
   env "${pytest_env[@]}" python3 -m pytest tests/ -v
+  local exit_code=$?
+  cd "$SCRIPT_DIR"
+  return $exit_code
+}
+
+test_knowledge() {
+  log INFO "Testing knowledge service..."
+  cd services/knowledge
+
+  if ! command -v go &>/dev/null; then
+    log ERROR "go not found. Install it from https://go.dev/dl/ and retry."
+    cd "$SCRIPT_DIR"
+    return 1
+  fi
+
+  for endpoint in "${KNOWLEDGE_TEST_DB_HOST:-localhost}:5432" "${KNOWLEDGE_TEST_RABBIT_HOST:-localhost}:5672"; do
+    if ! (exec 3<>"/dev/tcp/${endpoint%:*}/${endpoint#*:}") 2>/dev/null; then
+      log ERROR "Nothing is listening on ${endpoint}. Start Postgres and RabbitMQ with:"
+      log ERROR "  docker compose up -d db rabbitmq"
+      cd "$SCRIPT_DIR"
+      return 1
+    fi
+  done
+
+  local go_test_args=()
+  if [ "$VERBOSE" = true ]; then
+    go_test_args+=("-v")
+  fi
+
+  go test "${go_test_args[@]}" ./...
   local exit_code=$?
   cd "$SCRIPT_DIR"
   return $exit_code

@@ -10,6 +10,12 @@ class DiscordEventType(str, Enum):
     COHORT_STATS_UPDATE = "cohort_stats_update"
     REACTION_ADD = "reaction_add"
     REACTION_REMOVE = "reaction_remove"
+    MESSAGE_EDIT = "message_edit"
+    MESSAGE_DELETE = "message_delete"
+    CHANNEL_DELETE = "channel_delete"
+    KNOWLEDGE_OPT_OUT = "knowledge_opt_out"
+    KNOWLEDGE_OPT_IN = "knowledge_opt_in"
+    MEMBER_LEAVE = "member_leave"
 
 
 @dataclass
@@ -18,6 +24,51 @@ class MessageEvent:
     channel_id: int
     content: str
     event_type: DiscordEventType = DiscordEventType.MESSAGE
+    message_id: Optional[int] = None
+    created_at: Optional[str] = None
+    parent_channel_id: Optional[int] = None
+    in_private_thread: bool = False
+    reply_to_id: Optional[int] = None
+    author_is_bot: bool = False
+    author_verified: bool = False
+    author_joined_at: Optional[str] = None
+
+
+@dataclass
+class MessageEditEvent:
+    message_id: int
+    channel_id: int
+    content: str
+    edited_at: str
+    event_type: DiscordEventType = DiscordEventType.MESSAGE_EDIT
+
+
+@dataclass
+class MessageDeleteEvent:
+    message_id: int
+    channel_id: int
+    event_type: DiscordEventType = DiscordEventType.MESSAGE_DELETE
+
+
+@dataclass
+class ChannelDeleteEvent:
+    """A deleted channel or thread; Discord documents no delete events for its messages."""
+
+    channel_id: int
+    event_type: DiscordEventType = DiscordEventType.CHANNEL_DELETE
+
+
+@dataclass
+class KnowledgePreferenceEvent:
+    discord_id: int
+    requested_at: str
+    event_type: DiscordEventType
+
+
+@dataclass
+class MemberLeaveEvent:
+    discord_id: int
+    event_type: DiscordEventType = DiscordEventType.MEMBER_LEAVE
 
 
 @dataclass

@@ -75,6 +75,19 @@ lint_python_service() {
   return $exit_code
 }
 
+lint_go_service() {
+  local svc="$1"
+
+  log INFO "Linting Go service: $svc"
+  require_cmd go
+  cd "$(service_dir "$svc")" || die "Cannot cd to $(service_dir "$svc")"
+
+  if [[ "$FIX" == "true" ]]; then
+    make format || return 1
+  fi
+  make lint
+}
+
 lint_service() {
   local svc="$1"
   local svc_dir
@@ -82,7 +95,9 @@ lint_service() {
 
   [[ -d "$svc_dir" ]] || die "Service directory not found: $svc_dir"
 
-  if [[ -f "$svc_dir/requirements.txt" ]] || [[ -f "$svc_dir/requirements-server.txt" ]]; then
+  if [[ -f "$svc_dir/go.mod" ]]; then
+    lint_go_service "$svc"
+  elif [[ -f "$svc_dir/requirements.txt" ]] || [[ -f "$svc_dir/requirements-server.txt" ]]; then
     lint_python_service "$svc"
   else
     log WARN "No linting configured for $svc"

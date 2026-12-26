@@ -32,9 +32,20 @@ def producer(
     declare_exchange=True,
     routing_key=None,
     needs_context=False,
+    confirm=False,
+    retry=False,
+    queue=None,
 ) -> Callable:
     """decorator for registering producers"""
-    return _manager.register_producer(exchange, exchange_type, routing_key, needs_context)
+    return _manager.register_producer(
+        exchange,
+        exchange_type,
+        routing_key,
+        needs_context,
+        confirm=confirm,
+        retry=retry,
+        queue=queue,
+    )
 
 
 async def publish_raw(exchange, routing_key, message, properties=None):
