@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -18,7 +19,7 @@ import (
 
 const usage = `usage: knowledge [command]
 
-  serve            apply migrations, then consume events and answer /health (default)
+  serve            apply migrations, then consume events and answer /health and /backfill/progress (default)
   migrate          apply migrations and exit
   admin <command>  inspect or remove stored messages; "knowledge admin" lists the commands
   health           exit 0 when the running service is healthy`
@@ -72,9 +73,13 @@ func run(ctx context.Context, arguments []string) error {
 }
 
 func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
+	if settings.APIKey == "" {
+		slog.Warn("KNOWLEDGE_API_KEY is not set: messages are captured, but every route except /health is refused")
+	}
+	store := NewMessageStore(pool)
 	consumer := &Consumer{
 		URL:        settings.AMQPURL,
-		Handler:    CaptureService{Policy: settings.Policy, Store: NewMessageStore(pool)},
+		Handler:    CaptureService{Policy: settings.Policy, Store: store},
 		RetryDelay: time.Second,
 	}
 	consuming := make(chan struct{})
@@ -83,7 +88,7 @@ func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 		close(consuming)
 	}()
 
-	server := healthServer(consumer, len(settings.Policy.WatchedChannels))
+	server := healthServer(consumer, settings.Policy, store, settings.APIKey)
 	go func() {
 		<-ctx.Done()
 		_ = server.Shutdown(context.Background())

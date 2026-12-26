@@ -22,6 +22,7 @@ const (
 	OptInApplied  Applied = "opted_in"
 	OptInIgnored  Applied = "opt_in_ignored"
 	OptInTooSoon  Applied = "opt_in_too_soon"
+	Checkpointed  Applied = "checkpointed"
 	OptInOutdated Applied = "opt_in_outdated"
 )
 
@@ -76,6 +77,11 @@ func (c CaptureService) Handle(ctx context.Context, event Event) (Outcome, error
 	case MemberLeft:
 		removed, err := c.Store.Leave(ctx, e.AuthorID, e.LeftAt)
 		return Purged{PurgedLeftServer, removed}, err
+	case BackfillCheckpoint:
+		if !c.Policy.Watches(e.ChannelID, e.ParentChannelID) {
+			return Skipped{ChannelNotWatched}, nil
+		}
+		return Checkpointed, c.Store.SaveBackfillProgress(ctx, e)
 	}
 	return nil, fmt.Errorf("no handler for %T", event)
 }

@@ -109,10 +109,11 @@ VALUES ($1)
 ON CONFLICT (message_id) DO NOTHING;
 
 -- name: RememberMemberPurge :exec
-INSERT INTO knowledge.member_purge (author_id, purged_through)
-VALUES ($1, $2)
+INSERT INTO knowledge.member_purge (author_id, purged_through, keep)
+VALUES ($1, $2, $3)
 ON CONFLICT (author_id) DO UPDATE
 SET purged_through = GREATEST(knowledge.member_purge.purged_through, EXCLUDED.purged_through),
+    keep = knowledge.member_purge.keep OR EXCLUDED.keep,
     recorded_at = now();
 
 -- True when the member left, opted out or was purged at or after the given time.
@@ -124,4 +125,25 @@ SELECT EXISTS (SELECT 1 FROM knowledge.member_purge
 DELETE FROM knowledge.withheld_message WHERE recorded_at < $1;
 
 -- name: ForgetMemberPurgesBefore :exec
-DELETE FROM knowledge.member_purge WHERE recorded_at < $1;
+DELETE FROM knowledge.member_purge WHERE recorded_at < $1 AND NOT keep;
+
+-- The bot decides the range, so a newer checkpoint replaces the row.
+-- name: SaveBackfillProgress :exec
+INSERT INTO knowledge.backfill_progress
+    (channel_id, parent_channel_id, start_message_id, last_message_id)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (channel_id) DO UPDATE
+SET parent_channel_id = EXCLUDED.parent_channel_id,
+    start_message_id  = EXCLUDED.start_message_id,
+    last_message_id   = EXCLUDED.last_message_id,
+    updated_at        = now();
+
+-- A channel's own row and the rows of the threads under it.
+-- name: BackfillProgress :many
+SELECT * FROM knowledge.backfill_progress
+WHERE channel_id = $1 OR parent_channel_id = $1
+ORDER BY channel_id;
+
+-- name: CountChannelMessages :one
+SELECT count(*) FROM knowledge.message
+WHERE channel_id = $1 OR parent_channel_id = $1;

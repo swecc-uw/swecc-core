@@ -196,12 +196,16 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	store := emptyStore(t)
 	consumer := startConsumer(t, store)
 	channel := botChannel(t)
-	publish := func(routingKey, body string) {
+	publishTo := func(exchange, routingKey, body string) {
 		t.Helper()
 		message := amqp.Publishing{Body: []byte(body)}
 		if err := channel.PublishWithContext(t.Context(), exchange, routingKey, false, false, message); err != nil {
 			t.Fatal(err)
 		}
+	}
+	publish := func(routingKey, body string) {
+		t.Helper()
+		publishTo(exchange, routingKey, body)
 	}
 	content := func(id db.MessageID) string {
 		if row := stored(t, store, id); row != nil {
@@ -240,6 +244,18 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	eventually(t, "the other member's message", func() bool { return stored(t, store, 7) != nil })
 	expect(t, "opted-out member's message", stored(t, store, messageID), nil)
 
+	// A backfill arrives on its own exchange and lands in the same queue: the
+	// history message is stored, then the checkpoint behind it is saved.
+	fromHistory := strings.NewReplacer(`"message_id": 1295550012345`, `"message_id": 5`,
+		`"discord_id": 4410`, `"discord_id": 4401`).Replace(botBackfillMessage)
+	publishTo(backfillExchange, backfillKey, fromHistory)
+	publishTo(backfillExchange, backfillKey, botCheckpoint)
+	eventually(t, "the checkpoint", func() bool {
+		rows, err := store.BackfillProgress(t.Context(), watchedChannel)
+		return err == nil && len(rows) == 1 && rows[0].LastMessageID == messageID
+	})
+	expect(t, "history message", content(5), "got my invite 9 days after")
+
 	code, health := getHealth(t, consumer)
 	expect(t, "health code", code, http.StatusOK)
 	expect(t, "health", health, Health{ConsumerConnected: true, WatchedChannels: 1})
@@ -251,7 +267,7 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 func getHealth(t *testing.T, consumer *Consumer) (int, Health) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	healthServer(consumer, len(testSettings.Policy.WatchedChannels)).Handler.
+	healthServer(consumer, testSettings.Policy, MessageStore{}, testKey).Handler.
 		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 	var health Health
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {

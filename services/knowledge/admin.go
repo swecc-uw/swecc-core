@@ -26,7 +26,7 @@ const adminUsage = `usage: knowledge admin <command>
   show MESSAGE_ID               one stored message in full
   delete MESSAGE_ID             remove one stored message
   purge-author AUTHOR_ID --yes  remove every stored message by one author, and
-                                turn away any posted until now that arrives later
+                                turn away for a week any posted until now
   opt-outs                      members who opted out, most recent first
   channel-deleted CHANNEL_ID --yes
                                 treat a channel or thread as deleted on Discord:
