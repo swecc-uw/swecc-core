@@ -159,8 +159,10 @@ def test_cooldown_forgets_members_whose_wait_has_ended(clock):
     assert list(cooldown._free_at) == [2]
 
 
-def test_leave_event_carries_the_member_id():
-    assert json.loads(json.dumps(MemberLeaveEvent(discord_id=MEMBER_ID).__dict__)) == {
+def test_leave_event_carries_the_member_id_and_time():
+    event = MemberLeaveEvent(discord_id=MEMBER_ID, left_at="2026-10-14T22:07:44+00:00")
+    assert json.loads(json.dumps(event.__dict__)) == {
         "discord_id": MEMBER_ID,
+        "left_at": "2026-10-14T22:07:44+00:00",
         "event_type": "member_leave",
     }

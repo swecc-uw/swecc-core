@@ -10,14 +10,16 @@ import (
 type Verdict string
 
 const (
-	Eligible          Verdict = "eligible"
-	ChannelNotWatched Verdict = "channel_not_watched"
-	PrivateThread     Verdict = "private_thread"
-	AuthorIsBot       Verdict = "author_is_bot"
-	AuthorNotVerified Verdict = "author_not_verified"
-	AuthorTooNew      Verdict = "author_too_new"
-	EmptyContent      Verdict = "empty_content"
-	AuthorOptedOut    Verdict = "author_opted_out"
+	Eligible             Verdict = "eligible"
+	ChannelNotWatched    Verdict = "channel_not_watched"
+	PrivateThread        Verdict = "private_thread"
+	AuthorIsBot          Verdict = "author_is_bot"
+	AuthorNotVerified    Verdict = "author_not_verified"
+	AuthorTooNew         Verdict = "author_too_new"
+	EmptyContent         Verdict = "empty_content"
+	AuthorOptedOut       Verdict = "author_opted_out"
+	PostedBeforePurge    Verdict = "posted_before_author_left_or_opted_out"
+	RemovedBeforeArrival Verdict = "deleted_or_edited_before_arrival"
 )
 
 type CapturePolicy struct {
@@ -26,8 +28,8 @@ type CapturePolicy struct {
 	OptInWait         time.Duration
 }
 
-// Judge decides from the event alone. Whether the author has opted out is
-// checked afterwards, against the database.
+// Judge decides from the event alone. The last three verdicts come
+// afterwards, from what the database remembers.
 func (p CapturePolicy) Judge(event MessageCreated) Verdict {
 	switch {
 	case !p.watches(event):

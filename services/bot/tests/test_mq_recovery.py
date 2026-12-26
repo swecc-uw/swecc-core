@@ -213,7 +213,10 @@ async def test_retried_messages_are_published_once_rabbitmq_is_back(broker):
             MessageDeleteEvent(message_id=1295550012345, channel_id=88421),
         ),
         (mq.producers.publish_channel_delete_event, ChannelDeleteEvent(channel_id=99001)),
-        (mq.producers.publish_member_leave_event, MemberLeaveEvent(discord_id=4410)),
+        (
+            mq.producers.publish_member_leave_event,
+            MemberLeaveEvent(discord_id=4410, left_at="2026-10-14T22:07:44+00:00"),
+        ),
     ],
 )
 async def test_deletes_and_leaves_survive_an_outage(broker, monkeypatch, publish, event):

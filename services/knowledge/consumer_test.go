@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -218,10 +219,14 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 	publish("discord.message.delete", botDelete)
 	eventually(t, "the delete", func() bool { return stored(t, store, messageID) == nil })
 
+	// A deleted message stays deleted even if it is delivered again.
+	another := strings.Replace(botMessage, fmt.Sprint(messageID), "1295550012399", 1)
 	publish("discord.message", botMessage)
-	eventually(t, "the message again", func() bool { return stored(t, store, messageID) != nil })
+	publish("discord.message", another)
+	eventually(t, "another message", func() bool { return stored(t, store, 1295550012399) != nil })
+	expect(t, "deleted message", stored(t, store, messageID), nil)
 	publish("discord.knowledge.opt_out", botOptOut)
-	eventually(t, "the opt-out purge", func() bool { return stored(t, store, messageID) == nil })
+	eventually(t, "the opt-out purge", func() bool { return stored(t, store, 1295550012399) == nil })
 
 	// The opted-out member posts again, then someone else does. Events are
 	// applied in order, so once the second is stored the first was skipped.

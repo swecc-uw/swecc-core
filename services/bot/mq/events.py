@@ -68,6 +68,7 @@ class KnowledgePreferenceEvent:
 @dataclass
 class MemberLeaveEvent:
     discord_id: int
+    left_at: str
     event_type: DiscordEventType = DiscordEventType.MEMBER_LEAVE
 
 
