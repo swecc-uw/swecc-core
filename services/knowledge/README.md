@@ -97,7 +97,7 @@ What keeps this safe:
 
 A question that fails because the model did not give a usable answer is not counted against the member.
 
-`/ask` has no login of its own, like the other services' internal routes. Port 8012 must stay reachable only from the services' network.
+`POST /ask` is refused without the [key](#access) that only the bot has. That matters most here: this service takes the bot's word for who is asking and which channels the readers can see.
 
 Private threads are never searched, because neither capture nor backfill stores their messages. That holds for a private thread under a searchable channel too.
 

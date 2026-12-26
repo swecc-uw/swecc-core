@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 
 import aiohttp
 import discord
+from APIs.KnowledgeAPI import auth_headers
 from discord import app_commands
 
 NOT_IN_SERVER = "Run this command in the SWECC server."
@@ -86,11 +87,13 @@ def can_read(channel: Any, reader: Any) -> bool:
     return permissions.view_channel and permissions.read_message_history
 
 
-async def request_answer(url: str, asker_id: int, question: str, channel_ids: List[int]) -> dict:
+async def request_answer(
+    url: str, api_key: str, asker_id: int, question: str, channel_ids: List[int]
+) -> dict:
     """Asks the knowledge service. Raises when it cannot be reached or fails."""
     body = {"asker_id": asker_id, "question": question, "channel_ids": channel_ids}
     timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+    async with aiohttp.ClientSession(timeout=timeout, headers=auth_headers(api_key)) as session:
         async with session.post(f"{url}/ask", json=body) as response:
             response.raise_for_status()
             return await response.json()
@@ -177,7 +180,11 @@ async def ask(ctx: discord.Interaction, question: app_commands.Range[str, 1, MAX
     channel_ids = searchable_channel_ids(ctx.guild, bot_context.verified_role_id, ctx.channel)
     try:
         result = await request_answer(
-            bot_context.knowledge_api_url, ctx.user.id, question, channel_ids
+            bot_context.knowledge_api_url,
+            bot_context.knowledge_api_key,
+            ctx.user.id,
+            question,
+            channel_ids,
         )
     except Exception as error:
         logging.error(f"knowledge ask failed for member {ctx.user.id}: {type(error).__name__}")

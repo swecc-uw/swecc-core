@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -176,14 +177,15 @@ async def run_pipeline(
 
 
 class HttpService:
-    def __init__(self, client: httpx.AsyncClient, url: str = SERVICE_URL) -> None:
+    def __init__(self, client: httpx.AsyncClient, api_key: str, url: str = SERVICE_URL) -> None:
         self._client = client
+        self._headers = {"Authorization": f"Bearer {api_key}"}
         self._url = url
 
     async def ask(self, asker_id: int, question: str, channel_ids: list[int]) -> dict:
         body = {"asker_id": asker_id, "question": question, "channel_ids": channel_ids}
         try:
-            response = await self._client.post(f"{self._url}/ask", json=body)
+            response = await self._client.post(f"{self._url}/ask", json=body, headers=self._headers)
         except httpx.HTTPError as error:
             raise ProviderError(f"{type(error).__name__}: {error}") from error
         if response.status_code != httpx.codes.OK:
@@ -287,7 +289,9 @@ class Database:
 
 
 @asynccontextmanager
-async def running_service(database: Database, ai_url: str, log: Path) -> AsyncIterator[None]:
+async def running_service(
+    database: Database, ai_url: str, api_key: str, log: Path
+) -> AsyncIterator[None]:
     """Builds the service, runs it against the scratch database, and stops it after."""
     with tempfile.TemporaryDirectory() as directory:
         binary = Path(directory) / "knowledge"
@@ -299,6 +303,7 @@ async def running_service(database: Database, ai_url: str, log: Path) -> AsyncIt
             "DB_PASSWORD": database.password,
             "DB_NAME": database.name,
             "AI_API_URL": ai_url,
+            "KNOWLEDGE_API_KEY": api_key,
             # Nothing is captured during an eval, and the limits are lifted.
             "KNOWLEDGE_CHANNEL_IDS": "",
             "KNOWLEDGE_ASK_MEMBER_DAILY": "1000000",
@@ -311,21 +316,22 @@ async def running_service(database: Database, ai_url: str, log: Path) -> AsyncIt
                 [binary, "serve"], env=environment, stdout=output, stderr=subprocess.STDOUT
             )
             try:
-                await _until_healthy(process, log)
+                await _until_answering(process, log)
                 yield
             finally:
                 process.terminate()
                 process.wait(timeout=10)
 
 
-async def _until_healthy(process: subprocess.Popen[bytes], log: Path) -> None:
+async def _until_answering(process: subprocess.Popen[bytes], log: Path) -> None:
+    """Any answer will do: /health stays 503 without RabbitMQ, which an eval does not need."""
     async with httpx.AsyncClient() as client:
         for _ in range(100):
             if process.poll() is not None:
                 raise RuntimeError(f"the knowledge service stopped; see {log}")
             try:
-                if (await client.get(f"{SERVICE_URL}/health")).status_code == httpx.codes.OK:
-                    return
+                await client.get(f"{SERVICE_URL}/health")
+                return
             except httpx.HTTPError:
                 pass
             await asyncio.sleep(0.2)
@@ -343,11 +349,12 @@ async def ask_all(
     database = Database.from_environment()
     database.create_if_missing()
     under_test = ModelUnderTest()
+    api_key = secrets.token_hex(16)
     with stand_in_ai(provider, under_test, asyncio.get_running_loop()) as ai_url:
         # Starting the service applies its migrations to the scratch database.
-        async with running_service(database, ai_url, log):
+        async with running_service(database, ai_url, api_key, log):
             database.replace_messages(seed(cases).rows)
             async with httpx.AsyncClient(timeout=httpx.Timeout(150)) as client:
                 return await run_pipeline(
-                    HttpService(client), under_test, models, cases, repeats, pooled
+                    HttpService(client, api_key), under_test, models, cases, repeats, pooled
                 )

@@ -14,9 +14,7 @@ import (
 
 const maxAskBody = 64 << 10
 
-// askHandler serves POST /ask for the bot. Like the other services' internal
-// routes it has no login of its own: it must only be reachable from inside
-// the services' network. The log line carries who asked and how it went, and
+// askHandler serves POST /ask for the bot. The log line carries who asked and how it went, and
 // never the question or the answer.
 func askHandler(ask AskService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
