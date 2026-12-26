@@ -17,6 +17,8 @@ type Settings struct {
 	DatabaseURL string
 	AMQPURL     string
 	Policy      CapturePolicy
+	// APIKey is what the bot must send to every route but /health; empty refuses all.
+	APIKey string
 }
 
 func env(key, fallback string) string {
@@ -75,6 +77,7 @@ func LoadSettings() (Settings, error) {
 	return Settings{
 		DatabaseURL: database.String(),
 		AMQPURL:     rabbit,
+		APIKey:      strings.TrimSpace(env("KNOWLEDGE_API_KEY", "")),
 		Policy: CapturePolicy{
 			WatchedChannels:   channels,
 			MinimumMembership: time.Duration(membershipDays) * 24 * time.Hour,

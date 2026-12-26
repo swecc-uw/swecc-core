@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -72,6 +73,9 @@ func run(ctx context.Context, arguments []string) error {
 }
 
 func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
+	if settings.APIKey == "" {
+		slog.Warn("KNOWLEDGE_API_KEY is not set: messages are captured, but every route except /health is refused")
+	}
 	store := NewMessageStore(pool)
 	consumer := &Consumer{
 		URL:        settings.AMQPURL,
@@ -84,7 +88,7 @@ func serve(ctx context.Context, settings Settings, pool *pgxpool.Pool) error {
 		close(consuming)
 	}()
 
-	server := healthServer(consumer, settings.Policy, store)
+	server := healthServer(consumer, settings.Policy, store, settings.APIKey)
 	go func() {
 		<-ctx.Done()
 		_ = server.Shutdown(context.Background())

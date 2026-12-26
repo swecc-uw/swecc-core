@@ -267,7 +267,7 @@ func TestEventsPublishedByTheBotReachTheDatabase(t *testing.T) {
 func getHealth(t *testing.T, consumer *Consumer) (int, Health) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	healthServer(consumer, testSettings.Policy, MessageStore{}).Handler.
+	healthServer(consumer, testSettings.Policy, MessageStore{}, testKey).Handler.
 		ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 	var health Health
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
